@@ -8,7 +8,6 @@ import { validateResponses } from './standard/responses-schema.mjs';
 import { ResponsesStream, fromChatResponse } from './openai-chat/to-responses.mjs';
 import { toChatRequest } from './openai-chat/from-responses.mjs';
 import { forwardResponses } from './chatgpt/passthrough.mjs';
-import { toSearchRequest, fromSearchResponse } from './compat/codex/search.mjs';
 import { responsesToGemini } from './gemini/from-responses.mjs';
 import { GeminiResponsesStream, fromGeminiResponse } from './gemini/to-responses.mjs';
 import { createGeminiTransport, isGeminiNativeRoute } from './gemini/transport.mjs';
@@ -37,12 +36,13 @@ export async function relayResponses(req, res, config, {
   diagnosticLog,
   mark = () => {},
   setModel = () => {},
-  setSearchModel = () => {},
   setUsage = () => {},
-  search = false,
+  // Per-request compat hooks (compat/index.mjs): request, route, events, result.
+  hooks = null,
 }) {
   let rejectPending;
   let stream;
+  const transformEvents = hooks?.events;
   let activeTransport = null;
   let stopped = false;
 
@@ -73,7 +73,7 @@ export async function relayResponses(req, res, config, {
     if (res.headersSent) {
       if (stream && !res.destroyed) {
         stream.fail(code, message);
-        try { await writeEvents(res, stream); res.end(); } catch { res.destroy(); }
+        try { await writeEvents(res, stream, transformEvents); res.end(); } catch { res.destroy(); }
       } else {
         res.destroy();
       }
@@ -94,34 +94,21 @@ export async function relayResponses(req, res, config, {
     }
 
     const originalBody = parseJSON(await readBody(req));
-    const body = search ? toSearchRequest(originalBody) : originalBody;
     if (stopped) return;
-    if (!object(body)) throw new ResponsesError('Expected a JSON object.', null);
-    if (typeof body.model !== 'string' || !body.model.length) throw new ResponsesError('model is required.', 'model');
+    const requested = hooks ? hooks.request(originalBody) : originalBody;
+    if (!object(requested)) throw new ResponsesError('Expected a JSON object.', null);
+    if (typeof requested.model !== 'string' || !requested.model.length) throw new ResponsesError('model is required.', 'model');
 
-    let routeMatch = policy.resolve(client.clientId, body.model);
+    const routeMatch = policy.resolve(client.clientId, requested.model);
     if (!routeMatch) {
       throw new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
     }
     setModel(routeMatch.canonicalModel);
-
-    if (search) {
-      if (client.searchModel) {
-        body.model = client.searchModel;
-        const overrideMatch = policy.resolve(client.clientId, body.model);
-        if (!overrideMatch) {
-          setSearchModel(body.model);
-          throw new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
-        }
-        setSearchModel(overrideMatch.canonicalModel);
-        routeMatch = overrideMatch;
-      }
-      if (routeMatch.upstream.protocol !== 'ai-platform' && routeMatch.upstream.protocol !== 'ai-studio') {
-        throw new ResponsesError('Search is only supported for Google upstreams.', 'model', 'unsupported_protocol', 400);
-      }
-    } else if (Object.hasOwn(embeddingModels, routeMatch.canonicalModel)) {
+    if (Object.hasOwn(embeddingModels, routeMatch.canonicalModel)) {
       throw new ResponsesError('Use /v1/embeddings for embedding models.', 'model', 'model_not_allowed', 403);
     }
+    const body = hooks ? hooks.route(requested, routeMatch) : requested;
+    const finalize = result => hooks ? hooks.result(result) : result;
 
     // Branch A: OpenAI SIWC Responses native passthrough via auth's app.sock.
     if (routeMatch.upstream.protocol === 'siwc-responses') {
@@ -172,7 +159,7 @@ export async function relayResponses(req, res, config, {
     // Branch B: Gemini native generateContent / streamGenerateContent translation.
     if (isGeminiNativeRoute(routeMatch)) {
       const effective = validateResponses(body);
-      const clientStream = !search && effective.stream === true;
+      const clientStream = effective.stream === true;
       const buildBody = protocol => responsesToGemini(effective, {
         canonicalModel: routeMatch.canonicalModel,
         protocol,
@@ -259,7 +246,7 @@ export async function relayResponses(req, res, config, {
         stream = new GeminiResponsesStream(effective, adapterOptions);
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
         res.flushHeaders();
-        await writeEvents(res, stream);
+        await writeEvents(res, stream, transformEvents);
         let textSeen = false;
         for await (const data of chatEvents(response, () => mark('upstream_first_chunk'))) {
           if (stopped) return;
@@ -269,12 +256,12 @@ export async function relayResponses(req, res, config, {
           if (parsed?.usageMetadata) setUsage(geminiUsage(parsed.usageMetadata));
           stream.push(parsed);
           if (stream.hasText && !textSeen) { textSeen = true; mark('first_text'); }
-          await writeEvents(res, stream);
+          await writeEvents(res, stream, transformEvents);
         }
         if (stopped) return;
         stream.finish();
         setUsage(stream.response.usage);
-        await writeEvents(res, stream);
+        await writeEvents(res, stream, transformEvents);
         res.end();
       } else {
         const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
@@ -282,7 +269,7 @@ export async function relayResponses(req, res, config, {
         setUsage(result.usage);
         if (stopped) return;
         if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
-        json(res, 200, search ? fromSearchResponse(result) : result);
+        json(res, 200, finalize(result));
       }
 
       stopped = true;
@@ -364,7 +351,7 @@ export async function relayResponses(req, res, config, {
       stream = new ResponsesStream(body, toolNames);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
       res.flushHeaders();
-      await writeEvents(res, stream);
+      await writeEvents(res, stream, transformEvents);
       let textSeen = false;
       for await (const data of chatEvents(response, () => mark('upstream_first_chunk'))) {
         if (stopped) return;
@@ -374,11 +361,11 @@ export async function relayResponses(req, res, config, {
         setUsage(parsed?.usage);
         stream.push(parsed);
         if (stream.message && !textSeen) { textSeen = true; mark('first_text'); }
-        await writeEvents(res, stream);
+        await writeEvents(res, stream, transformEvents);
       }
       if (stopped) return;
       stream.finish();
-      await writeEvents(res, stream);
+      await writeEvents(res, stream, transformEvents);
       res.end();
     } else {
       const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
@@ -386,7 +373,7 @@ export async function relayResponses(req, res, config, {
       const result = fromChatResponse(payload, body, toolNames);
       if (stopped) return;
       if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
-      json(res, 200, search ? fromSearchResponse(result) : result);
+      json(res, 200, finalize(result));
     }
 
     stopped = true;

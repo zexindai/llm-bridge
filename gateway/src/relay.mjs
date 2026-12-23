@@ -5,7 +5,7 @@ import { relayEmbeddings } from './embeddings.mjs';
 import { createPolicy } from './policy.mjs';
 import { error } from './standard/errors.mjs';
 import { relayChat, requestHeaders } from './chat-relay.mjs';
-import { catalogPath, catalogQueryAllowed } from './compat/codex/catalog.mjs';
+import { clientHasLayer, compatRoutes, responsesHooks } from './compat/index.mjs';
 import { relayResponses } from './responses-relay.mjs';
 import { normalizeUsage, usagePeriod } from './usage.mjs';
 import { json, redact } from './utils.mjs';
@@ -14,14 +14,15 @@ const routes = new Map([
   ['/healthz', 'GET'],
   ['/v1/models', 'GET'],
   ['/v1/usage', 'GET'],
-  [catalogPath, 'GET'],
   ['/v1/chat/completions', 'POST'],
   ['/v1/responses', 'POST'],
-  ['/v1/alpha/search', 'POST'],
   ['/v1/embeddings', 'POST'],
   ['/v1/embedding', 'POST'],
+  // Endpoints owned by compat layers; only clients with that layer enabled may use them.
+  ...[...compatRoutes].map(([path, route]) => [path, route.method]),
 ]);
-const meteredRoutes = new Set(['/v1/chat/completions', '/v1/responses', '/v1/alpha/search', '/v1/embeddings', '/v1/embedding']);
+const meteredRoutes = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings', '/v1/embedding',
+  ...[...compatRoutes].filter(([, route]) => route.metered).map(([path]) => path)]);
 const digest = value => createHash('sha256').update(value).digest();
 
 /**
@@ -123,7 +124,7 @@ export function createBridgeServer(config, {
       res.setHeader('allow', routes.get(path));
       return reject(405, 'method_not_allowed');
     }
-    if (req.url !== path && !(path === catalogPath && catalogQueryAllowed(req.url))
+    if (req.url !== path && !(compatRoutes.get(path)?.queryAllowed?.(req.url))
         && !(path === '/v1/usage' && usagePeriod(req.url))) {
       return reject(400, 'query_not_allowed');
     }
@@ -167,10 +168,10 @@ export function createBridgeServer(config, {
       return json(res, 200, { object: 'list', data });
     }
 
-    if (path === catalogPath) {
-      req.resume();
-      const catalog = await policy.codexCatalogForClient(client.clientId, authTransport, { log, requestId });
-      return json(res, 200, catalog);
+    const compatRoute = compatRoutes.get(path);
+    if (compatRoute && !clientHasLayer(client, compatRoute.layer)) return reject(404, 'not_found');
+    if (compatRoute?.method === 'GET') {
+      return compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId });
     }
 
     const nominated = (req.headers.connection ?? '').toLowerCase().split(',').map(s => s.trim());
@@ -214,8 +215,8 @@ export function createBridgeServer(config, {
       return;
     }
 
-    if (path === '/v1/responses' || path === '/v1/alpha/search') {
-      void relayResponses(req, res, config, {
+    if (path === '/v1/responses' || compatRoute) {
+      const responsesOptions = {
         client,
         policy,
         authTransport,
@@ -237,8 +238,12 @@ export function createBridgeServer(config, {
         setModel,
         setUsage,
         setSearchModel: name => { searchModel = name; },
-        search: path === '/v1/alpha/search',
-      });
+      };
+      if (compatRoute) {
+        void compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId, relayResponses, responsesOptions });
+      } else {
+        void relayResponses(req, res, config, { ...responsesOptions, hooks: responsesHooks(client) });
+      }
       return;
     }
 

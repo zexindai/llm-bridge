@@ -1,4 +1,3 @@
-import { embeddingModels } from './embeddings.mjs';
 
 const SAFE_REQUESTED_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$/;
 
@@ -147,17 +146,6 @@ export function createPolicy(config) {
     return out;
   }
 
-  async function codexCatalogForClient(clientId, authTransport, opts = {}) {
-    const models = await listClientModels(clientId, authTransport, opts);
-    const visible = new Set(models.map(item => item.id));
-    return {
-      models: config.codexModels.models.filter(model => {
-        if (!visible.has(model.slug) || Object.hasOwn(embeddingModels, model.slug)) return false;
-        return Boolean(resolve(clientId, model.slug));
-      }),
-    };
-  }
-
   function policyMatrix(clientFilter = null) {
     const rows = [];
     for (const client of config.clients) {
@@ -196,7 +184,6 @@ export function createPolicy(config) {
     resolve,
     staticModelsForClient,
     listClientModels,
-    codexCatalogForClient,
     policyMatrix,
   });
 }

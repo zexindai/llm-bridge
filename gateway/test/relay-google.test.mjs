@@ -62,6 +62,7 @@ const ROUTES = {
       label: 'selfuse',
       allow_personal: true,
       search_model: HYDROGEN,
+      compat: ['codex'],
       routes: [
         {
           models: [ARGON, HYDROGEN, NEON, DEEPSEEK],
@@ -79,6 +80,7 @@ const ROUTES = {
       key_env: 'CLIENT_KEY_SHARED',
       label: 'shared',
       allow_personal: false,
+      compat: ['codex'],
       routes: [
         {
           models: [ARGON],

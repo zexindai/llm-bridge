@@ -101,8 +101,9 @@ export async function writeChunk(res, text) {
   if (!res.write(text)) await waitDrain(res);
 }
 
-export async function writeEvents(res, stream) {
-  for (const event of stream.drain()) {
+export async function writeEvents(res, stream, transform) {
+  const events = stream.drain();
+  for (const event of transform ? transform(events) : events) {
     await writeChunk(res, `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
   }
 }

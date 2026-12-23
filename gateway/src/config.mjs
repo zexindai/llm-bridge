@@ -1,3 +1,4 @@
+import { compatNames } from './compat/index.mjs';
 import { readFileSync, statSync } from 'node:fs';
 import { validateHeaderValue } from 'node:http';
 import { dirname, resolve } from 'node:path';
@@ -324,7 +325,15 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
     }
     const item = rawClients[clientId];
     if (!plainObject(item)) throw new Error(`client "${clientId}" must be an object`);
-    assertAllowedKeys(item, new Set(['key_env', 'label', 'allow_personal', 'search_model', 'routes']), `client "${clientId}"`);
+    assertAllowedKeys(item, new Set(['key_env', 'label', 'allow_personal', 'search_model', 'compat', 'routes']), `client "${clientId}"`);
+    let compat = [];
+    if (item.compat !== undefined) {
+      if (!Array.isArray(item.compat) || item.compat.some(name => typeof name !== 'string' || !compatNames.includes(name))
+          || new Set(item.compat).size !== item.compat.length) {
+        throw new Error(`client "${clientId}" compat must be a list of distinct layers: ${compatNames.join(', ')}`);
+      }
+      compat = [...item.compat];
+    }
     if (typeof item.key_env !== 'string' || !ENV_NAME_RE.test(item.key_env)) {
       throw new Error(`client "${clientId}" requires valid uppercase key_env`);
     }
@@ -460,6 +469,7 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
       label,
       allowPersonal,
       searchModel,
+      compat: Object.freeze(compat),
       routes: Object.freeze(validatedRoutes),
     });
     clients.push(clientCfg);

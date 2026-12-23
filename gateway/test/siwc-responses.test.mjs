@@ -42,6 +42,7 @@ const ROUTES = {
       key_env: 'CLIENT_KEY_SELFUSE',
       label: 'selfuse',
       allow_personal: true,
+      compat: ['codex'],
       routes: [
         { models: ['google/gemini-4-argon'], upstream: 'google-ai-platform' },
         { model_prefix: 'chatgpt/', strip_prefix: true, upstream: 'chatgpt-personal' },

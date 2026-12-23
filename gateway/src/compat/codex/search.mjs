@@ -46,6 +46,35 @@ export function toSearchRequest(value) {
   };
 }
 
+const googleProtocols = new Set(['ai-platform', 'ai-studio']);
+
+/**
+ * Hooks that run POST /v1/alpha/search (Codex's standalone search protocol) through the core
+ * Responses path: the search request becomes a web_search Responses request, optionally on the
+ * client's configured search model, and the Responses result becomes a search result.
+ */
+export function searchHooks({ resolve, searchModel, setSearchModel }) {
+  return {
+    request(value) {
+      const body = toSearchRequest(value);
+      if (typeof body.model !== 'string' || !body.model.length) throw new ResponsesError('model is required.', 'model');
+      if (!resolve(body.model)) throw new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
+      if (searchModel) {
+        body.model = searchModel;
+        setSearchModel(searchModel);
+      }
+      return body;
+    },
+    route(body, routeMatch) {
+      if (!googleProtocols.has(routeMatch.upstream.protocol)) {
+        throw new ResponsesError('Search is only supported for Google upstreams.', 'model', 'unsupported_protocol', 400);
+      }
+      return body;
+    },
+    result: fromSearchResponse,
+  };
+}
+
 export function fromSearchResponse(response) {
   const search = response.output.find(item => item.type === 'web_search_call');
   if (!search) throw new ResponsesError('Upstream returned no search grounding; no search results can be verified.', null, 'missing_search_grounding', 502);
@@ -56,5 +85,5 @@ export function fromSearchResponse(response) {
     url: source.url, title: source.title }));
   const sources = results.map(source => `[${source.ref_id}] ${source.title}: ${source.url}`).join('\n');
   return { encrypted_output: null, output: `${text}${sources ? `\n\nSources:\n${sources}` : ''}`, results,
-    ...(response.google ? { google: response.google } : {}), usage: response.usage };
+    usage: response.usage };
 }
