@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { loadConfig } from '../src/config.mjs';
-import { sealProviderState, openProviderState, providerCallId, restoreProviderCall } from '../src/shared/provider-state.mjs';
 import { hasDuplicateTopLevelKey } from '../src/model-access.mjs';
 import { createBridgeServer } from '../src/relay.mjs';
 import { UsageStore } from '../src/usage.mjs';

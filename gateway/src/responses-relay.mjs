@@ -1,4 +1,4 @@
-import { createGoogleChatTransport } from './openai-chat/transport.mjs';
+import { createMaasChatTransport } from './openai-chat/transport.mjs';
 import { readBody, parseJSON } from './shared/body.mjs';
 import { chatEvents, writeEvents } from './shared/sse.mjs';
 import { embeddingModels } from './embeddings.mjs';
@@ -13,7 +13,6 @@ import { responsesToGemini } from './gemini/from-responses.mjs';
 import { GeminiResponsesStream, fromGeminiResponse } from './gemini/to-responses.mjs';
 import { createGeminiTransport, isGeminiNativeRoute } from './gemini/transport.mjs';
 import { geminiUsage } from './gemini/usage.mjs';
-import { studioSearchCompletion } from './gemini/studio-search.mjs';
 import { json, object, redact } from './utils.mjs';
 
 function checkUpstreamHeaders(response) {
@@ -298,14 +297,10 @@ export async function relayResponses(req, res, config, {
       diagnosticLog('reasoning_diagnostic', { inspection: 'ok', fields, request_shape: requestShape(chat), present: Object.keys(fields).length > 0 });
     }
 
-    const transport = createGoogleChatTransport(authTransport, {
+    const transport = createMaasChatTransport(authTransport, {
       routeMatch,
       requestId,
       mark,
-      onFallback: (status, action, fallbackSlot) => {
-        setUpstream?.(fallbackSlot);
-        onFallback?.(status, action, fallbackSlot);
-      },
       onError: err => {
         if (rejectPending) rejectPending(err);
         else void fail(err);
@@ -323,13 +318,13 @@ export async function relayResponses(req, res, config, {
       ...(requestId ? { 'x-request-id': requestId } : {}),
     };
 
-    const { response, retry } = await new Promise((resolve, reject) => {
+    const response = await new Promise((resolve, reject) => {
       rejectPending = reject;
-      transport.send({ headers, rawBytes: bytes, chat, search, write: target => target.end(bytes) }, (value, didFallback) => {
+      transport.send({ headers, rawBytes: bytes, write: target => target.end(bytes) }, value => {
         value.once('error', () => {
           if (!stopped) void fail(new ResponsesError('Upstream response was interrupted.', null, 'upstream_stream_error', 502));
         });
-        resolve({ response: value, retry: didFallback });
+        resolve(value);
       });
     });
     rejectPending = undefined;
@@ -387,10 +382,8 @@ export async function relayResponses(req, res, config, {
       res.end();
     } else {
       const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
-      const useStudioSearch = search && (routeMatch.upstream.protocol === 'ai-studio' || retry);
-      const parsed = useStudioSearch ? studioSearchCompletion(payload) : payload;
-      setUsage(parsed?.usage);
-      const result = fromChatResponse(parsed, body, toolNames);
+      setUsage(payload?.usage);
+      const result = fromChatResponse(payload, body, toolNames);
       if (stopped) return;
       if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
       json(res, 200, search ? fromSearchResponse(result) : result);
