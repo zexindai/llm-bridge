@@ -54,6 +54,7 @@ function error(res, status, code, param = null) {
     unsupported_protocol: 'This endpoint does not support the assigned upstream protocol.',
     invalid_request: 'model is required.',
     invalid_json: 'Request body must be valid JSON.',
+    duplicate_json_key: 'Request JSON must not repeat top-level keys.',
     body_too_large: 'Request JSON body exceeds the 64 MiB limit.',
     unsupported_encoding: 'Unsupported request encoding.',
     unsupported_media_type: 'Content-Type must be application/json.',

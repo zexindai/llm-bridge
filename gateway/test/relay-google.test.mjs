@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { loadConfig } from '../src/config.mjs';
 import { sealProviderState, openProviderState, providerCallId, restoreProviderCall } from '../src/provider-state.mjs';
+import { hasDuplicateTopLevelKey } from '../src/model-access.mjs';
 import { createBridgeServer } from '../src/relay.mjs';
 import { fromChatResponse, toChatRequest } from '../src/responses.mjs';
 import { UsageStore } from '../src/usage.mjs';
@@ -348,4 +349,41 @@ test('client disconnect cancels pending UDS request to auth immediately', async 
   await reqPromise;
   await new Promise(r => setTimeout(r, 40));
   assert.equal(abortedOnAuth, true);
+});
+
+test('hasDuplicateTopLevelKey detects repeated top-level keys only', () => {
+  assert.equal(hasDuplicateTopLevelKey('{"model":"a","messages":[]}'), false);
+  assert.equal(hasDuplicateTopLevelKey('{"model":"a","model":"b"}'), true);
+  assert.equal(hasDuplicateTopLevelKey('{"model":"a", "\\u006dodel":"b"}'), true);
+  assert.equal(hasDuplicateTopLevelKey('{"a":{"model":1,"model":2},"model":"x"}'), false);
+  assert.equal(hasDuplicateTopLevelKey('{"messages":[{"role":"user"},{"role":"user"}],"model":"x"}'), false);
+  assert.equal(hasDuplicateTopLevelKey('{"text":"say \\"model\\", \\\\","model":"x"}'), false);
+  assert.equal(hasDuplicateTopLevelKey('{"s":"{\\"model\\":1,","model":"x"}'), false);
+  assert.equal(hasDuplicateTopLevelKey(' { "stream" : true , "stream" : false } '), true);
+});
+
+test('Chat Completions rejects duplicate top-level model keys before reaching auth', async t => {
+  const authMock = await startUDSAuth(t, (_call, _req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  const gw = await startGateway(t, authMock.socketPath);
+
+  for (const [encoding, raw] of [
+    ['identity', `{"model":"${DEEPSEEK}","messages":[],"model":"${ARGON}"}`],
+    ['gzip', gzipSync(`{"model":"${HYDROGEN}","model":"${ARGON}","messages":[]}`)],
+  ]) {
+    const res = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${ENV.CLIENT_KEY_SHARED}`,
+        'content-type': 'application/json',
+        ...(encoding === 'gzip' ? { 'content-encoding': 'gzip' } : {}),
+      },
+      body: raw,
+    });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, 'duplicate_json_key');
+  }
+  assert.equal(authMock.calls.length, 0);
 });
