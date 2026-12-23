@@ -59,6 +59,7 @@ docker compose run --rm --no-deps --entrypoint node gateway src/policy-cli.mjs
 ## 3. Protocol Behavior
 
 - **Chat Completions (`POST /v1/chat/completions`)**: Supports `ai-platform` (raw payload and `gzip`/`deflate`/`br` preserved up to 64 MiB) and `ai-studio`; `siwc-responses` returns HTTP `400 unsupported_protocol`.
+  - **Gemini thought signatures with tools**: Gemini requires the `thought_signature` from `tool_calls[].extra_content` on the next turn, and many clients (including Open WebUI) drop that field. When a request has `tools`, the gateway encrypts the signature into the returned tool call `id` (`gcp_call_...`, bound to the client key and model) and restores the original id and signature when the client sends the history back. Such requests are re-serialized instead of passed through, and responses are requested uncompressed.
 - **Responses (`POST /v1/responses`)**:
   - Google upstreams: stateless Responses ↔ Chat Completions translation, including `apply_patch` tool calls and live web search grounding.
   - `siwc-responses`: native `/v1/responses` streaming and non-streaming passthrough with prefix stripping (for example `chatgpt/gpt-5.2-codex` → `gpt-5.2-codex`).

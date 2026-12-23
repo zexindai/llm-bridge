@@ -59,6 +59,7 @@ docker compose run --rm --no-deps --entrypoint node gateway src/policy-cli.mjs
 ## 3. 协议与模型支持
 
 - **Chat Completions（`POST /v1/chat/completions`）**：支持 `ai-platform`（保留原始请求体及 `gzip`/`deflate`/`br` 压缩，上限 64 MiB）与 `ai-studio`；`siwc-responses` 返回 `400 unsupported_protocol`。
+  - **Gemini 工具调用的思考签名**：Gemini 要求下一轮带回 `tool_calls[].extra_content` 中的 `thought_signature`，而很多客户端（包括 Open WebUI）会丢弃这个字段。请求带有 `tools` 时，网关把签名加密进返回的工具调用 `id`（`gcp_call_...`，与客户端 Key 和模型绑定），客户端回传历史时再还原原始 ID 与签名。这类请求会重新生成 JSON 而不是原样透传，并要求上游返回未压缩的响应。
 - **Responses（`POST /v1/responses`）**：
   - Google 上游：无状态 Responses ↔ Chat Completions 转换，支持 `apply_patch` 工具调用与实时网络搜索。
   - `siwc-responses`：原生 `/v1/responses` 流式与非流式透传，自动剥离 `chatgpt/` 前缀（如 `chatgpt/gpt-5.2-codex` → `gpt-5.2-codex`）。

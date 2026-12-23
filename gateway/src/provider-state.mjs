@@ -47,6 +47,17 @@ export function providerCallId(callId, encryptedContent) {
   return encryptedContent ? callPrefix + Buffer.from(JSON.stringify([callId, encryptedContent])).toString('base64url') : callId;
 }
 
+// Return the upstream call id carried inside a provider call id, or the value unchanged.
+export function unwrapProviderCallId(value) {
+  if (typeof value !== 'string' || !value.startsWith(callPrefix) || value.length > limit * 4) return value;
+  try {
+    const [callId] = JSON.parse(Buffer.from(value.slice(callPrefix.length), 'base64url').toString('utf8'));
+    return typeof callId === 'string' && callId.length ? callId : value;
+  } catch {
+    return value;
+  }
+}
+
 // Some Codex versions omit encrypted_content when projecting tool history as well.
 // call_id is preserved by every tool caller; keep its opaque provider state there too.
 export function restoreProviderCall(value, context) {

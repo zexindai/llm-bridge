@@ -387,3 +387,78 @@ test('Chat Completions rejects duplicate top-level model keys before reaching au
   }
   assert.equal(authMock.calls.length, 0);
 });
+
+test('Chat Completions carries Gemini thought signatures inside tool call ids across turns', async t => {
+  const TOOLS = [{ type: 'function', function: { name: 'get_weather', parameters: { type: 'object', properties: { city: { type: 'string' } } } } }];
+  const calls = [
+    { id: 'call_A', type: 'function', extra_content: { google: { thought_signature: 'SIG-A' } }, function: { name: 'get_weather', arguments: '{"city":"Paris"}' } },
+    { id: 'call_B', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Lyon"}' } },
+  ];
+  const sseEvents = [
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, ...calls[0] }] } }] })}`,
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 1, ...calls[1] }] } }] })}`,
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}`,
+    'data: [DONE]',
+  ];
+  const authMock = await startUDSAuth(t, async (call, _req, res) => {
+    if (call.jsonBody?.stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const text = sseEvents.map(e => `${e}\r\n\r\n`).join('');
+      // Split inside the first event to exercise line buffering.
+      res.write(text.slice(0, 40));
+      await new Promise(resolve => setTimeout(resolve, 10));
+      res.end(text.slice(40));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: calls } }] }));
+  });
+  const gw = await startGateway(t, authMock.socketPath);
+  const post = (key, body, extraHeaders = {}) => fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...extraHeaders },
+    body: extraHeaders['content-encoding'] === 'gzip' ? gzipSync(JSON.stringify(body)) : JSON.stringify(body),
+  });
+  const user = { role: 'user', content: 'Weather in Paris and Lyon?' };
+
+  // Turn 1: the signed call gets an opaque id, the unsigned one is unchanged.
+  let res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, messages: [user], tools: TOOLS }, { 'accept-encoding': 'gzip' });
+  assert.equal(res.status, 200);
+  const returned = (await res.json()).choices[0].message.tool_calls;
+  assert.match(returned[0].id, /^gcp_call_/);
+  assert.equal(returned[1].id, 'call_B');
+  assert.equal(authMock.calls[0].headers['accept-encoding'], 'identity');
+
+  // Turn 2: a client that drops extra_content still replays the signature (gzip request is re-serialized).
+  const history = [
+    user,
+    { role: 'assistant', content: null, tool_calls: returned.map(({ extra_content, ...rest }) => rest) },
+    { role: 'tool', tool_call_id: returned[0].id, content: '18C' },
+    { role: 'tool', tool_call_id: 'call_B', content: '20C' },
+  ];
+  res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, messages: history, tools: TOOLS }, { 'content-encoding': 'gzip' });
+  assert.equal(res.status, 200);
+  await res.arrayBuffer();
+  const sent = authMock.calls[1];
+  assert.equal(sent.headers['content-encoding'], undefined);
+  assert.deepEqual(sent.jsonBody.messages[1].tool_calls.map(c => c.id), ['call_A', 'call_B']);
+  assert.deepEqual(sent.jsonBody.messages[1].tool_calls[0].extra_content, { google: { thought_signature: 'SIG-A' } });
+  assert.equal(sent.jsonBody.messages[1].tool_calls[1].extra_content, undefined);
+  assert.deepEqual(sent.jsonBody.messages.slice(2).map(m => m.tool_call_id), ['call_A', 'call_B']);
+
+  // Streaming: only the signed tool call line is rewritten.
+  res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, stream: true, messages: [user], tools: TOOLS });
+  const lines = (await res.text()).split('\r\n\r\n').filter(Boolean);
+  assert.equal(lines.length, 4);
+  const first = JSON.parse(lines[0].slice(6)).choices[0].delta.tool_calls[0];
+  assert.match(first.id, /^gcp_call_/);
+  assert.deepEqual(lines.slice(1), sseEvents.slice(1));
+
+  // Another key or model cannot open the state; the original id is still restored, without the signature.
+  res = await post(ENV.CLIENT_KEY_SHARED, { model: ARGON, messages: history, tools: TOOLS });
+  assert.equal(res.status, 200);
+  await res.arrayBuffer();
+  const other = authMock.calls.at(-1).jsonBody.messages[1].tool_calls[0];
+  assert.equal(other.id, 'call_A');
+  assert.equal(other.extra_content, undefined);
+});

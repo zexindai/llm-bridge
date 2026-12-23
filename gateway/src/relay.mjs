@@ -2,6 +2,7 @@ import http from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import { createAuthTransport, createGoogleChatTransport } from './auth-transport.mjs';
+import { chatToolStateSealer, restoreChatToolState } from './chat-tool-state.mjs';
 import { embeddingModels, relayEmbeddings } from './embeddings.mjs';
 import { readAuthorizedChatBody } from './model-access.mjs';
 import { createPolicy } from './policy.mjs';
@@ -346,6 +347,18 @@ export function createBridgeServer(config, {
       headers['content-type'] ??= 'application/json';
       actualUpstream = routeMatch.upstreamSlot;
 
+      // Thought signatures travel inside tool call ids (see chat-tool-state.mjs).
+      const toolState = { key: client.key, model: routeMatch.canonicalModel };
+      let sendBytes = bytes;
+      let requestEncoding = req.headers['content-encoding'];
+      if (restoreChatToolState(chat, toolState)) {
+        sendBytes = Buffer.from(JSON.stringify(chat));
+        delete headers['content-encoding'];
+        requestEncoding = undefined;
+      }
+      const sealTools = Array.isArray(chat?.tools) && chat.tools.length > 0;
+      if (sealTools) headers['accept-encoding'] = 'identity';
+
       transport = createGoogleChatTransport(authTransport, {
         routeMatch,
         requestId,
@@ -357,15 +370,15 @@ export function createBridgeServer(config, {
       const write = target => {
         upstream = target;
         if (diagnostic) {
-          observer = reasoningObserver(details => diagnosticLog('reasoning_diagnostic', details), req.headers['content-encoding'], { includeRequestShape: true });
+          observer = reasoningObserver(details => diagnosticLog('reasoning_diagnostic', details), requestEncoding, { includeRequestShape: true });
           observer.once('error', () => fail(502, 'upstream_network_error'));
           observer.pipe(upstream);
         }
         const destination = observer ?? upstream;
-        destination.end(bytes);
+        destination.end(sendBytes);
       };
 
-      transport.send({ headers, rawBytes: bytes, chat, write }, (response, retry) => {
+      transport.send({ headers, rawBytes: sendBytes, chat, write }, (response, retry) => {
         if (stopped) { response.destroy(); return; }
         const status = response.statusCode;
         if (diagnostic) {
@@ -392,7 +405,12 @@ export function createBridgeServer(config, {
           response.resume();
           return fail(status, 'upstream_error');
         }
-        res.writeHead(status, selectHeaders(response.headers, responseHeaders));
+        const identity = (response.headers['content-encoding'] ?? 'identity').trim().toLowerCase() === 'identity';
+        const sealer = sealTools && status >= 200 && status < 300 && identity
+          ? chatToolStateSealer(response.headers, toolState) : undefined;
+        const outHeaders = selectHeaders(response.headers, responseHeaders);
+        if (sealer) delete outHeaders['content-length'];
+        res.writeHead(status, outHeaders);
         res.flushHeaders();
         response.once('aborted', () => fail(502, 'upstream_stream_error'));
         const meter = usageStore
@@ -403,7 +421,7 @@ export function createBridgeServer(config, {
               onFault: () => { fault ??= 'upstream_stream_error'; },
             })
           : undefined;
-        pipeline(...(meter ? [response, meter, res] : [response, res]), err => {
+        pipeline(...[response, meter, sealer, res].filter(Boolean), err => {
           if (err) fail(502, 'upstream_stream_error');
         });
       });
