@@ -9,7 +9,7 @@
 
 ## 容器镜像
 
-两个镜像以相同的版本 tag 同时发布（例如 `1.0.1`，以及 `latest`），支持 `linux/amd64` 与 `linux/arm64`，`compose.yaml` 会一并拉取：
+两个镜像以相同的版本 tag 同时发布（例如 `1.1.0`，以及 `latest`），支持 `linux/amd64` 与 `linux/arm64`，`compose.yaml` 会一并拉取：
 
 | 镜像 | 作用 |
 | --- | --- |

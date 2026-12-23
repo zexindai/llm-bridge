@@ -9,7 +9,7 @@ A self-hosted LLM API gateway and credential service built with Node.js 24 and G
 
 ## Container Images
 
-Both images are published together under the same version tag (for example `1.0.1`, plus `latest`) for `linux/amd64` and `linux/arm64`, and `compose.yaml` pulls both:
+Both images are published together under the same version tag (for example `1.1.0`, plus `latest`) for `linux/amd64` and `linux/arm64`, and `compose.yaml` pulls both:
 
 | Image | Role |
 | --- | --- |
