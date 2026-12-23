@@ -60,6 +60,7 @@ docker compose run --rm --no-deps --entrypoint node gateway src/policy-cli.mjs
 
 - **Chat Completions（`POST /v1/chat/completions`）**：支持 `ai-platform`（保留原始请求体及 `gzip`/`deflate`/`br` 压缩，上限 64 MiB）与 `ai-studio`；`siwc-responses` 返回 `400 unsupported_protocol`。
   - **Gemini 工具调用的思考签名**：Gemini 要求下一轮带回 `tool_calls[].extra_content` 中的 `thought_signature`，而很多客户端（包括 Open WebUI）会丢弃这个字段。请求带有 `tools` 时，网关把签名加密进返回的工具调用 `id`（`gcp_call_...`，与客户端 Key 和模型绑定），客户端回传历史时再还原原始 ID 与签名。这类请求会重新生成 JSON 而不是原样透传，并要求上游返回未压缩的响应。
+  - **流式响应中的 Gemini 思考摘要**：设置 `extra_body.google.thinking_config.include_thoughts` 后，Google 在流式响应里把思考摘要作为普通 `delta.content` 返回，仅用 `extra_content.google.thought` 标记（非流式响应则用 `<think>` 标签包裹）。网关会把带此标记的内容移到 `delta.reasoning_content`，让 Open WebUI 等客户端折叠显示为思考过程；因此流式 Chat 请求会要求上游返回未压缩的响应。
 - **Responses（`POST /v1/responses`）**：
   - Google 上游：无状态 Responses ↔ Chat Completions 转换，支持 `apply_patch` 工具调用与实时网络搜索。
   - `siwc-responses`：原生 `/v1/responses` 流式与非流式透传，自动剥离 `chatgpt/` 前缀（如 `chatgpt/gpt-5.2-codex` → `gpt-5.2-codex`）。

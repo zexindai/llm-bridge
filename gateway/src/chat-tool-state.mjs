@@ -57,11 +57,27 @@ export function restoreChatToolState(chat, context) {
   return true;
 }
 
+// Streamed Gemini thought summaries arrive as ordinary delta.content flagged with
+// extra_content.google.thought (no <think> tags, unlike non-streamed replies). Move
+// them to delta.reasoning_content, which OpenAI-compatible clients show as reasoning.
+function moveThoughts(value) {
+  let changed = false;
+  for (const choice of Array.isArray(value?.choices) ? value.choices : []) {
+    const delta = choice?.delta;
+    if (delta?.extra_content?.google?.thought !== true || typeof delta.content !== 'string') continue;
+    delta.reasoning_content = (typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '') + delta.content;
+    delete delta.content;
+    changed = true;
+  }
+  return changed;
+}
+
 /**
- * Rewrite tool call ids in an identity-encoded Chat Completions response (JSON or SSE).
- * Lines and bodies without signed tool calls pass through byte for byte.
+ * Rewrite an identity-encoded Chat Completions response (JSON or SSE): seal tool call ids when
+ * `seal` is a provider state context, and move streamed thoughts to reasoning_content.
+ * Lines and bodies that need neither pass through byte for byte.
  */
-export function chatToolStateSealer(headers, context) {
+export function chatResponseRewriter(headers, { seal = null } = {}) {
   const sse = headers['content-type']?.toLowerCase().includes('text/event-stream');
   const utf8 = new StringDecoder('utf8');
   let buffer = '';
@@ -77,7 +93,9 @@ export function chatToolStateSealer(headers, context) {
     if (!payload.includes('extra_content')) return line;
     try {
       const value = JSON.parse(payload);
-      if (!sealChoices(value, context, 'delta')) return line;
+      const sealed = seal ? sealChoices(value, seal, 'delta') : false;
+      const moved = moveThoughts(value);
+      if (!sealed && !moved) return line;
       return `data: ${JSON.stringify(value)}${cr ? '\r' : ''}`;
     } catch {
       return line;
@@ -118,7 +136,7 @@ export function chatToolStateSealer(headers, context) {
       chunks = [];
       try {
         const value = JSON.parse(raw.toString('utf8'));
-        if (sealChoices(value, context, 'message')) return callback(null, JSON.stringify(value));
+        if (seal && sealChoices(value, seal, 'message')) return callback(null, JSON.stringify(value));
       } catch { /* Not JSON: relay unchanged. */ }
       callback(null, raw);
     },

@@ -2,7 +2,7 @@ import http from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import { createAuthTransport, createGoogleChatTransport } from './auth-transport.mjs';
-import { chatToolStateSealer, restoreChatToolState } from './chat-tool-state.mjs';
+import { chatResponseRewriter, restoreChatToolState } from './chat-tool-state.mjs';
 import { embeddingModels, relayEmbeddings } from './embeddings.mjs';
 import { readAuthorizedChatBody } from './model-access.mjs';
 import { createPolicy } from './policy.mjs';
@@ -357,7 +357,8 @@ export function createBridgeServer(config, {
         requestEncoding = undefined;
       }
       const sealTools = Array.isArray(chat?.tools) && chat.tools.length > 0;
-      if (sealTools) headers['accept-encoding'] = 'identity';
+      const rewriteResponse = sealTools || chat?.stream === true;
+      if (rewriteResponse) headers['accept-encoding'] = 'identity';
 
       transport = createGoogleChatTransport(authTransport, {
         routeMatch,
@@ -406,8 +407,8 @@ export function createBridgeServer(config, {
           return fail(status, 'upstream_error');
         }
         const identity = (response.headers['content-encoding'] ?? 'identity').trim().toLowerCase() === 'identity';
-        const sealer = sealTools && status >= 200 && status < 300 && identity
-          ? chatToolStateSealer(response.headers, toolState) : undefined;
+        const sealer = rewriteResponse && status >= 200 && status < 300 && identity
+          ? chatResponseRewriter(response.headers, { seal: sealTools ? toolState : null }) : undefined;
         const outHeaders = selectHeaders(response.headers, responseHeaders);
         if (sealer) delete outHeaders['content-length'];
         res.writeHead(status, outHeaders);

@@ -462,3 +462,30 @@ test('Chat Completions carries Gemini thought signatures inside tool call ids ac
   assert.equal(other.id, 'call_A');
   assert.equal(other.extra_content, undefined);
 });
+
+test('streamed Gemini thought summaries are moved to reasoning_content', async t => {
+  const events = [
+    { choices: [{ index: 0, delta: { role: 'assistant', content: '**Planning**\n\nThinking about it.', extra_content: { google: { thought: true } } } }] },
+    { choices: [{ index: 0, delta: { role: 'assistant', content: 'The answer is 391.' } }] },
+    { choices: [{ index: 0, delta: { content: '', extra_content: { google: { thought_signature: 'SIG' } } }, finish_reason: 'stop' }] },
+  ].map(e => `data: ${JSON.stringify(e)}`);
+  const authMock = await startUDSAuth(t, (_call, _req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end([...events, 'data: [DONE]'].map(e => `${e}\n\n`).join(''));
+  });
+  const gw = await startGateway(t, authMock.socketPath);
+  const res = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json', 'accept-encoding': 'gzip' },
+    body: JSON.stringify({ model: HYDROGEN, stream: true, messages: [{ role: 'user', content: '17*23?' }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(authMock.calls[0].headers['accept-encoding'], 'identity');
+  const lines = (await res.text()).split('\n\n').filter(Boolean);
+  const first = JSON.parse(lines[0].slice(6)).choices[0].delta;
+  assert.equal(first.content, undefined);
+  assert.equal(first.reasoning_content, '**Planning**\n\nThinking about it.');
+  assert.deepEqual(first.extra_content, { google: { thought: true } });
+  // Lines without a thought flag are relayed byte for byte.
+  assert.deepEqual(lines.slice(1), [...events.slice(1), 'data: [DONE]']);
+});
