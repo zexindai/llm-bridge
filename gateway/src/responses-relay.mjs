@@ -1,194 +1,20 @@
-import { StringDecoder } from 'node:string_decoder';
-import { createGoogleChatTransport } from './auth-transport.mjs';
-import { BODY_LIMIT, readBody, parseJSON } from './body.mjs';
+import { createGoogleChatTransport } from './openai-chat/transport.mjs';
+import { readBody, parseJSON } from './shared/body.mjs';
+import { chatEvents, writeEvents } from './shared/sse.mjs';
 import { embeddingModels } from './embeddings.mjs';
 import { reasoningFields, requestShape } from './reasoning-diagnostics.mjs';
-import { ResponsesError, ResponsesStream, applyGeminiThinking, fromChatResponse, toChatRequest } from './responses.mjs';
-import { toSearchRequest, fromSearchResponse, studioSearchCompletion } from './search.mjs';
+import { ResponsesError, errorBody, normalizeUpstreamError } from './standard/errors.mjs';
+import { validateResponses } from './standard/responses-schema.mjs';
+import { ResponsesStream, fromChatResponse } from './openai-chat/to-responses.mjs';
+import { toChatRequest } from './openai-chat/from-responses.mjs';
+import { forwardResponses } from './chatgpt/passthrough.mjs';
+import { toSearchRequest, fromSearchResponse } from './compat/codex/search.mjs';
+import { responsesToGemini } from './gemini/from-responses.mjs';
+import { GeminiResponsesStream, fromGeminiResponse } from './gemini/to-responses.mjs';
+import { createGeminiTransport, isGeminiNativeRoute } from './gemini/transport.mjs';
+import { geminiUsage } from './gemini/usage.mjs';
+import { studioSearchCompletion } from './gemini/studio-search.mjs';
 import { json, object, redact } from './utils.mjs';
-
-const EVENT_LIMIT = 8 * 1024 * 1024;
-const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-
-const SIWC_ERROR_MESSAGES = {
-  busy: 'Upstream subscription concurrency limit reached; retry later.',
-  invalid_request: 'Invalid request payload for Responses upstream.',
-  invalid_arguments: 'Unsupported request parameter for Responses upstream.',
-  forbidden_header: 'Forbidden request header rejected by upstream auth.',
-  payload_too_large: 'Request body exceeds the upstream size limit.',
-  model_not_available: 'Requested model is not available on this subscription account.',
-  not_connected: 'Subscription upstream is not connected; authorize via admin.',
-  plan_not_authorized: 'Subscription plan is not authorized for direct API access.',
-  subscription_sharing_usage_limit_exceeded: 'Subscription usage limit reached.',
-  subscription_sharing_usage_unavailable: 'Subscription usage service temporarily unavailable.',
-  subscription_sharing_user_unavailable: 'Subscription user validation temporarily unavailable.',
-  subscription_sharing_user_not_eligible: 'Subscription account is not eligible for sharing access.',
-  subscription_sharing_invalid_user: 'Subscription user rejected by upstream.',
-  upstream_unavailable: 'Upstream subscription service is temporarily unavailable.',
-  upstream_unauthorized: 'Upstream authentication rejected.',
-  upstream_forbidden: 'Upstream access forbidden.',
-  upstream_rate_limited: 'Upstream rate limit exceeded.',
-  refresh_uncertain: 'OAuth refresh state is uncertain; reauthorization required.',
-};
-
-// Parse SSE by lines, not TCP chunks: UTF-8, CRLF, comments and multiline data
-// may all span arbitrary chunk boundaries. Limits also cover unterminated frames.
-export async function* chatEvents(source, onFirstChunk) {
-  const decoder = new StringDecoder('utf8');
-  let fragments = [];
-  let lineBytes = 0;
-  let lines = [];
-  let eventSize = 0;
-  let total = 0;
-  let skipLF = false;
-  let firstChunk = true;
-  const append = value => {
-    if (!value) return;
-    lineBytes += Buffer.byteLength(value);
-    if (lineBytes + eventSize > EVENT_LIMIT) throw new ResponsesError('Upstream SSE event is too large.', null, 'upstream_protocol_error', 502);
-    fragments.push(value);
-  };
-  const line = (value, bytes = 0) => {
-    if (!value) {
-      const data = lines.length ? lines.join('\n') : undefined;
-      lines = []; eventSize = 0;
-      return data;
-    }
-    eventSize += bytes;
-    if (eventSize > EVENT_LIMIT) throw new ResponsesError('Upstream SSE event is too large.', null, 'upstream_protocol_error', 502);
-    if (value === 'data' || value.startsWith('data:')) lines.push(value === 'data' ? '' : value.slice(5).replace(/^ /, ''));
-  };
-  const extract = function* (text) {
-    let start = 0;
-    for (let index = 0; index < text.length; index++) {
-      const char = text[index];
-      if (skipLF) {
-        skipLF = false;
-        if (char === '\n') { start = index + 1; continue; }
-      }
-      if (char !== '\r' && char !== '\n') continue;
-      append(text.slice(start, index));
-      const data = line(fragments.join(''), lineBytes);
-      fragments = [];
-      lineBytes = 0;
-      skipLF = char === '\r';
-      start = index + 1;
-      if (data !== undefined) yield data;
-    }
-    append(text.slice(start));
-  };
-  for await (const chunk of source) {
-    if (firstChunk) { firstChunk = false; onFirstChunk?.(); }
-    total += chunk.length;
-    if (total > BODY_LIMIT) throw new ResponsesError('Upstream stream is too large.', null, 'upstream_protocol_error', 502);
-    yield* extract(decoder.write(chunk));
-  }
-  yield* extract(decoder.end());
-  if (fragments.length) line(fragments.join(''), lineBytes);
-  const data = line('');
-  if (data !== undefined) yield data;
-}
-
-// Parse SSE frames while preserving raw SSE event text for zero-translation passthrough.
-async function* sseRawFrames(source, onFirstChunk) {
-  const decoder = new StringDecoder('utf8');
-  let fragments = [];
-  let lineBytes = 0;
-  let rawLines = [];
-  let dataLines = [];
-  let eventName = 'message';
-  let eventSize = 0;
-  let total = 0;
-  let skipLF = false;
-  let firstChunk = true;
-
-  const append = value => {
-    if (!value) return;
-    lineBytes += Buffer.byteLength(value);
-    if (lineBytes + eventSize > EVENT_LIMIT) throw new ResponsesError('Upstream SSE event is too large.', null, 'upstream_protocol_error', 502);
-    fragments.push(value);
-  };
-  const pushLine = (value, bytes = 0) => {
-    if (!value) {
-      if (!rawLines.length) return undefined;
-      const frame = {
-        rawText: `${rawLines.join('\n')}\n\n`,
-        eventName,
-        data: dataLines.length ? dataLines.join('\n') : null,
-      };
-      rawLines = [];
-      dataLines = [];
-      eventName = 'message';
-      eventSize = 0;
-      return frame;
-    }
-    eventSize += bytes;
-    if (eventSize > EVENT_LIMIT) throw new ResponsesError('Upstream SSE event is too large.', null, 'upstream_protocol_error', 502);
-    rawLines.push(value);
-    if (value.startsWith(':')) return undefined;
-    if (value === 'event' || value.startsWith('event:')) {
-      eventName = value === 'event' ? '' : value.slice(6).replace(/^ /, '');
-    } else if (value === 'data' || value.startsWith('data:')) {
-      dataLines.push(value === 'data' ? '' : value.slice(5).replace(/^ /, ''));
-    }
-    return undefined;
-  };
-  const extract = function* (text) {
-    let start = 0;
-    for (let index = 0; index < text.length; index++) {
-      const char = text[index];
-      if (skipLF) {
-        skipLF = false;
-        if (char === '\n') { start = index + 1; continue; }
-      }
-      if (char !== '\r' && char !== '\n') continue;
-      append(text.slice(start, index));
-      const frame = pushLine(fragments.join(''), lineBytes);
-      fragments = [];
-      lineBytes = 0;
-      skipLF = char === '\r';
-      start = index + 1;
-      if (frame !== undefined) yield frame;
-    }
-    append(text.slice(start));
-  };
-
-  for await (const chunk of source) {
-    if (firstChunk) { firstChunk = false; onFirstChunk?.(); }
-    total += chunk.length;
-    if (total > BODY_LIMIT) throw new ResponsesError('Upstream stream is too large.', null, 'upstream_protocol_error', 502);
-    yield* extract(decoder.write(chunk));
-  }
-  yield* extract(decoder.end());
-  if (fragments.length) pushLine(fragments.join(''), lineBytes);
-  const frame = pushLine('');
-  if (frame !== undefined) yield frame;
-}
-
-function waitDrain(res) {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => { res.off('drain', drain); res.off('close', close); };
-    const drain = () => { cleanup(); resolve(); };
-    const close = () => { cleanup(); reject(new Error('Client disconnected')); };
-    res.once('drain', drain); res.once('close', close);
-  });
-}
-
-async function writeChunk(res, text) {
-  if (res.destroyed) throw new Error('Client disconnected');
-  if (!res.write(text)) await waitDrain(res);
-}
-
-async function writeEvents(res, stream) {
-  for (const event of stream.drain()) {
-    await writeChunk(res, `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-  }
-}
-
-function headerUpstreamRequestId(headers) {
-  const val = headers['x-upstream-request-id'];
-  return typeof val === 'string' && SAFE_REQUEST_ID_RE.test(val) ? val : null;
-}
 
 function checkUpstreamHeaders(response) {
   const connectionNames = (response.headers.connection ?? '').toLowerCase().split(',').map(name => name.trim());
@@ -198,33 +24,6 @@ function checkUpstreamHeaders(response) {
     throw new ResponsesError('Unsupported upstream response.', null, 'upstream_protocol_error', 502);
   }
   return connectionNames;
-}
-
-function buildSanitizedSIWCError(bytes, status, bridgeApiKeys) {
-  let code = status >= 500 ? 'upstream_error' : 'invalid_request';
-  let action = status >= 500 ? 'retry_later' : 'fix_request';
-  let message;
-  let upstreamRequestId;
-  try {
-    const rawText = redact(bytes.toString('utf8'), ...bridgeApiKeys);
-    const parsed = JSON.parse(rawText);
-    const errObj = parsed?.error ?? parsed;
-    if (typeof errObj?.code === 'string' && /^[a-z0-9_.-]{1,80}$/.test(errObj.code)) code = errObj.code;
-    if (typeof errObj?.action === 'string' && /^[a-z0-9_.-]{1,80}$/.test(errObj.action)) action = errObj.action;
-    if (typeof errObj?.message === 'string' && errObj.message) message = errObj.message.slice(0, 2048);
-    if (typeof errObj?.upstream_request_id === 'string' && SAFE_REQUEST_ID_RE.test(errObj.upstream_request_id)) {
-      upstreamRequestId = errObj.upstream_request_id;
-    }
-  } catch { /* Fall back to generic message when error body is not JSON. */ }
-
-  return {
-    message: message ?? SIWC_ERROR_MESSAGES[code] ?? 'Upstream rejected the Responses request.',
-    type: status >= 500 ? 'api_connection_error' : 'invalid_request_error',
-    param: null,
-    code,
-    action,
-    ...(upstreamRequestId ? { upstream_request_id: upstreamRequestId } : {}),
-  };
 }
 
 export async function relayResponses(req, res, config, {
@@ -281,7 +80,7 @@ export async function relayResponses(req, res, config, {
       }
     } else {
       req.resume();
-      json(res, status, { error: { message, type: status >= 500 ? 'api_connection_error' : 'invalid_request_error', param: known ? err.param : null, code } });
+      json(res, status, errorBody(status, code, message, known ? err.param : null));
     }
   };
 
@@ -362,13 +161,65 @@ export async function relayResponses(req, res, config, {
       rejectPending = undefined;
       if (stopped) { response.destroy(); return; }
 
-      const connectionNames = checkUpstreamHeaders(response);
-      const upstreamReqId = headerUpstreamRequestId(response.headers);
-      if (upstreamReqId) {
-        setUpstreamRequestId?.(upstreamReqId);
-        res.setHeader('x-upstream-request-id', upstreamReqId);
+      await forwardResponses(response, res, {
+        connectionNames: checkUpstreamHeaders(response), clientStream, bridgeApiKeys: config.bridgeApiKeys ?? [],
+        setUpstreamRequestId, diagnosticLog, mark, setFault, setUsage, isStopped: () => stopped,
+        stop: () => { stopped = true; stop(); },
+      });
+      if (!stopped) { stopped = true; stop(); }
+      return;
+    }
+
+    // Branch B: Gemini native generateContent / streamGenerateContent translation.
+    if (isGeminiNativeRoute(routeMatch)) {
+      const effective = validateResponses(body);
+      const clientStream = !search && effective.stream === true;
+      const buildBody = protocol => responsesToGemini(effective, {
+        canonicalModel: routeMatch.canonicalModel,
+        protocol,
+        clientKey: client.key,
+      });
+      const initialBuilt = buildBody(routeMatch.upstream.protocol);
+
+      if (diagnosticLog) {
+        const fields = reasoningFields(initialBuilt.request);
+        diagnosticLog('reasoning_diagnostic', {
+          inspection: 'ok',
+          fields,
+          request_shape: requestShape(initialBuilt.request),
+          present: Object.keys(fields).length > 0,
+        });
       }
 
+      const transport = createGeminiTransport(authTransport, {
+        routeMatch,
+        requestId,
+        mark,
+        onFallback: (status, action, fallbackSlot) => {
+          setUpstream?.(fallbackSlot);
+          onFallback?.(status, action, fallbackSlot);
+        },
+        onError: err => {
+          if (rejectPending) rejectPending(err);
+          else void fail(err);
+        },
+      });
+      activeTransport = transport;
+      setUpstream?.(routeMatch.upstreamSlot);
+
+      const { response, protocol: actualProtocol, built: activeBuilt } = await new Promise((resolve, reject) => {
+        rejectPending = reject;
+        transport.send({ stream: clientStream, initialBuilt, buildBody }, result => {
+          result.response.once('error', () => {
+            if (!stopped) void fail(new ResponsesError('Upstream response was interrupted.', null, 'upstream_stream_error', 502));
+          });
+          resolve(result);
+        });
+      });
+      rejectPending = undefined;
+      if (stopped) { response.destroy(); return; }
+
+      const connectionNames = checkUpstreamHeaders(response);
       if (diagnosticLog) {
         diagnosticLog('upstream_headers', {
           status: response.statusCode,
@@ -379,75 +230,60 @@ export async function relayResponses(req, res, config, {
 
       if (response.statusCode >= 400) {
         const errBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
+        let parsed;
+        try {
+          parsed = JSON.parse(redact(errBytes.toString('utf8'), ...(config.bridgeApiKeys ?? [])));
+          setUsage(geminiUsage(parsed?.usageMetadata) ?? parsed?.usage);
+        } catch { /* Do not forward HTML or arbitrary upstream bodies. */ }
+        const error = normalizeUpstreamError(parsed, response.statusCode);
         if (stopped) return;
-        const sanitizedError = buildSanitizedSIWCError(errBytes, response.statusCode, config.bridgeApiKeys ?? []);
-        setFault(sanitizedError.code);
         if (response.headers['retry-after'] && !connectionNames.includes('retry-after')) {
           res.setHeader('retry-after', response.headers['retry-after']);
         }
         stopped = true;
-        activeTransport?.stop();
-        json(res, response.statusCode, { error: sanitizedError });
+        json(res, response.statusCode, { error });
         return;
       }
+
+      const adapterOptions = {
+        canonicalModel: routeMatch.canonicalModel,
+        protocol: actualProtocol,
+        clientKey: client.key,
+        tools: activeBuilt.tools,
+        includeSources: activeBuilt.includeSources,
+      };
 
       if (clientStream) {
         if (!response.headers['content-type']?.toLowerCase().includes('text/event-stream')) {
           throw new ResponsesError('Expected an upstream SSE response.', null, 'upstream_protocol_error', 502);
         }
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-store',
-          'x-accel-buffering': 'no',
-          ...(upstreamReqId ? { 'x-upstream-request-id': upstreamReqId } : {}),
-        });
+        stream = new GeminiResponsesStream(effective, adapterOptions);
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
         res.flushHeaders();
-
+        await writeEvents(res, stream);
         let textSeen = false;
-        let completed = false;
-        let terminalErrorSeen = false;
-        for await (const frame of sseRawFrames(response, () => mark('upstream_first_chunk'))) {
+        for await (const data of chatEvents(response, () => mark('upstream_first_chunk'))) {
           if (stopped) return;
-          if (frame.data && frame.data !== '[DONE]') {
-            try {
-              const parsed = JSON.parse(frame.data);
-              const kind = parsed?.type ?? frame.eventName;
-              if (kind === 'response.output_text.delta' && !textSeen) {
-                textSeen = true;
-                mark('first_text');
-              } else if (kind === 'response.completed') {
-                setUsage(parsed?.response?.usage ?? parsed?.usage);
-                if (parsed?.response?.status === 'completed') completed = true;
-              } else if (kind === 'response.failed' || kind === 'error') {
-                terminalErrorSeen = true;
-                setFault(parsed?.error?.code ?? parsed?.response?.error?.code ?? 'upstream_stream_error');
-              } else if (kind === 'response.incomplete') {
-                terminalErrorSeen = true;
-                setFault('response_incomplete');
-              }
-            } catch { /* Pass through non-JSON/comment SSE frames untouched. */ }
-          }
-          await writeChunk(res, frame.rawText);
+          if (data === '[DONE]') break;
+          if (!data) continue;
+          const parsed = parseJSON(data, true);
+          if (parsed?.usageMetadata) setUsage(geminiUsage(parsed.usageMetadata));
+          stream.push(parsed);
+          if (stream.hasText && !textSeen) { textSeen = true; mark('first_text'); }
+          await writeEvents(res, stream);
         }
         if (stopped) return;
-        if (!completed && !terminalErrorSeen) {
-          setFault('upstream_stream_error');
-          await writeChunk(res, `event: error\ndata: ${JSON.stringify({ type: 'error', error: { code: 'upstream_stream_error', message: 'Upstream SSE stream ended before completion.' } })}\n\n`);
-        }
+        stream.finish();
+        setUsage(stream.response.usage);
+        await writeEvents(res, stream);
         res.end();
       } else {
-        const rawOut = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
-        const parsed = parseJSON(rawOut, true);
-        if (!object(parsed)) throw new ResponsesError('Upstream returned an invalid response object.', null, 'upstream_protocol_error', 502);
-        setUsage(parsed.usage);
-        if (parsed.status === 'failed' || parsed.status === 'incomplete') {
-          setFault(parsed.error?.code ?? (parsed.status === 'incomplete' ? 'response_incomplete' : 'response_failed'));
-        }
-        if (Array.isArray(parsed.output) && parsed.output.some(item => item?.content?.some?.(p => p?.type === 'output_text' && p.text))) {
-          mark('first_text');
-        }
+        const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
+        const result = fromGeminiResponse(payload, effective, adapterOptions);
+        setUsage(result.usage);
         if (stopped) return;
-        json(res, 200, rawOut);
+        if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
+        json(res, 200, search ? fromSearchResponse(result) : result);
       }
 
       stopped = true;
@@ -455,9 +291,8 @@ export async function relayResponses(req, res, config, {
       return;
     }
 
-    // Branch B: Google AI Platform / AI Studio stateless Responses translation.
-    const { chat, customTools, toolNames, reasoningSummary } = toChatRequest(body, client.key);
-    if (routeMatch.canonicalModel.startsWith('google/gemini')) applyGeminiThinking(chat, { summary: reasoningSummary });
+    // Branch C: OpenAI-compatible MaaS Responses translation, after the same strict validation (§11).
+    const { chat, toolNames } = toChatRequest(validateResponses(body));
     if (diagnosticLog) {
       const fields = reasoningFields(chat);
       diagnosticLog('reasoning_diagnostic', { inspection: 'ok', fields, request_shape: requestShape(chat), present: Object.keys(fields).length > 0 });
@@ -511,15 +346,13 @@ export async function relayResponses(req, res, config, {
 
     if (response.statusCode >= 400) {
       const errBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
-      let error;
+      let parsed;
       try {
-        const parsed = JSON.parse(redact(errBytes.toString('utf8'), ...(config.bridgeApiKeys ?? [])));
+        parsed = JSON.parse(redact(errBytes.toString('utf8'), ...(config.bridgeApiKeys ?? [])));
         setUsage(parsed?.usage);
-        error = (Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed).error;
       } catch { /* Do not forward HTML or arbitrary upstream bodies. */ }
-      if (!error || typeof error.message !== 'string') {
-        error = { message: 'Upstream rejected the request.', type: 'api_error', param: null, code: 'upstream_error' };
-      }
+      // Return only standard error fields, as on the Gemini path.
+      const error = normalizeUpstreamError(parsed, response.statusCode);
       if (stopped) return;
       if (response.headers['retry-after'] && !connectionNames.includes('retry-after')) {
         res.setHeader('retry-after', response.headers['retry-after']);
@@ -533,7 +366,7 @@ export async function relayResponses(req, res, config, {
       if (!response.headers['content-type']?.toLowerCase().includes('text/event-stream')) {
         throw new ResponsesError('Expected an upstream SSE response.', null, 'upstream_protocol_error', 502);
       }
-      stream = new ResponsesStream(body, customTools, toolNames, client.key);
+      stream = new ResponsesStream(body, toolNames);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
       res.flushHeaders();
       await writeEvents(res, stream);
@@ -557,7 +390,7 @@ export async function relayResponses(req, res, config, {
       const useStudioSearch = search && (routeMatch.upstream.protocol === 'ai-studio' || retry);
       const parsed = useStudioSearch ? studioSearchCompletion(payload) : payload;
       setUsage(parsed?.usage);
-      const result = fromChatResponse(parsed, body, customTools, toolNames, client.key);
+      const result = fromChatResponse(parsed, body, toolNames);
       if (stopped) return;
       if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
       json(res, 200, search ? fromSearchResponse(result) : result);

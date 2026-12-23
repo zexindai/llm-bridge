@@ -1,7 +1,7 @@
 import { promisify } from 'node:util';
 import { gunzip, inflate, brotliDecompress } from 'node:zlib';
-import { BODY_LIMIT, readBody, parseJSON } from './body.mjs';
-import { ResponsesError } from './responses-error.mjs';
+import { BODY_LIMIT, readBody, parseJSON } from './shared/body.mjs';
+import { ResponsesError } from './standard/errors.mjs';
 
 const decoders = new Map([
   ['gzip', promisify(gunzip)], ['deflate', promisify(inflate)], ['br', promisify(brotliDecompress)],

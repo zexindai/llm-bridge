@@ -1,5 +1,5 @@
-import { parseJSON, readBody } from './body.mjs';
-import { ResponsesError } from './responses-error.mjs';
+import { parseJSON, readBody } from './shared/body.mjs';
+import { ResponsesError } from './standard/errors.mjs';
 import { json, object, redact } from './utils.mjs';
 
 export const embeddingModels = Object.freeze({

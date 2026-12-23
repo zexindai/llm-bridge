@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { ResponsesError } from './responses-error.mjs';
+import { ResponsesError } from '../standard/errors.mjs';
 
 const prefix = 'gcp1_';
 const limit = 64 * 1024;

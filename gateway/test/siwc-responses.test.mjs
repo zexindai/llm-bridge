@@ -122,12 +122,11 @@ test('dynamic /v1/models merges static Google models with OAuth catalog and appl
 test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, forwards X-Upstream-Request-Id, and records usage', async t => {
   let mode = 'stream_ok';
   const f = await startFixture(t, (call, res) => {
-    if (call.url === '/v1/egress/chatgpt-personal/chat/completions' || call.url === '/v1/egress/google-ai-platform/chat/completions') {
+    if (call.url === '/v1/egress/google-ai-platform/models/gemini-4-argon:generateContent') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
-        model: 'google/gemini-4-argon',
-        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'from google' } }],
-        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+        candidates: [{ index: 0, finishReason: 'STOP', content: { parts: [{ text: 'from google' }] } }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2, totalTokenCount: 7 },
       }));
       return;
     }
@@ -204,14 +203,16 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   });
   assert.equal(rGoogle.status, 200);
 
-  // 4. Protocol rejection: SIWC does not support /v1/chat/completions or /v1/alpha/search
-  const badChat = await fetch(`http://127.0.0.1:${f.port}/v1/chat/completions`, {
+  // 4. Chat Completions translates to SIWC Responses; /v1/alpha/search still rejects SIWC.
+  mode = 'nonstream_ok';
+  const chatViaSiwc = await fetch(`http://127.0.0.1:${f.port}/v1/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
     body: JSON.stringify({ model: 'chatgpt/gpt-5.2-codex', messages: [{ role: 'user', content: 'hi' }] }),
   });
-  assert.equal(badChat.status, 400);
-  assert.equal((await badChat.json()).error.code, 'unsupported_protocol');
+  assert.equal(chatViaSiwc.status, 200);
+  assert.equal(chatViaSiwc.headers.get('x-upstream-request-id'), 'req_openai_json_2');
+  assert.equal((await chatViaSiwc.json()).choices[0].message.content, 'hi');
 
   const badSearch = await fetch(`http://127.0.0.1:${f.port}/v1/alpha/search`, {
     method: 'POST',
@@ -244,7 +245,7 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   assert.equal(rMidErr.status, 200);
   await rMidErr.text();
 
-  // Verify Usage v2 recorded canonical prefixed model + chatgpt-personal upstream
+  // Verify Usage v2 recorded canonical prefixed model + chatgpt-personal upstream on both routes.
   const rows = f.usageStore.queryDetailed({ clientIds: ['selfuse'] }).rows;
   const siwcRow = rows.find(r => r.upstream === 'chatgpt-personal' && r.route === '/v1/responses');
   assert.equal(siwcRow.model, 'chatgpt/gpt-5.2-codex');
@@ -255,4 +256,9 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   assert.equal(siwcRow.cached_input_tokens, 20);
   assert.equal(siwcRow.output_tokens, 52);
   assert.equal(siwcRow.reasoning_output_tokens, 10);
+  const siwcChatRow = rows.find(r => r.upstream === 'chatgpt-personal' && r.route === '/v1/chat/completions');
+  assert.equal(siwcChatRow.requests, 1);
+  assert.equal(siwcChatRow.successes, 1);
+  assert.equal(siwcChatRow.input_tokens, 30);
+  assert.equal(siwcChatRow.output_tokens, 12);
 });

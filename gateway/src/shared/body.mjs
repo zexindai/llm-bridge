@@ -1,4 +1,4 @@
-import { ResponsesError } from './responses-error.mjs';
+import { ResponsesError } from '../standard/errors.mjs';
 
 export const BODY_LIMIT = 64 * 1024 * 1024;
 

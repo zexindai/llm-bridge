@@ -7,11 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { loadConfig } from '../src/config.mjs';
-import { sealProviderState, openProviderState, providerCallId, restoreProviderCall } from '../src/provider-state.mjs';
+import { sealProviderState, openProviderState, providerCallId, restoreProviderCall } from '../src/shared/provider-state.mjs';
 import { hasDuplicateTopLevelKey } from '../src/model-access.mjs';
 import { createBridgeServer } from '../src/relay.mjs';
-import { fromChatResponse, toChatRequest } from '../src/responses.mjs';
 import { UsageStore } from '../src/usage.mjs';
+import { openChatToolId } from '../src/gemini/state.mjs';
+import { responsesToGemini } from '../src/gemini/from-responses.mjs';
+import { validateResponses } from '../src/standard/responses-schema.mjs';
+import { openTurnState, SKIP_THOUGHT_SIGNATURE } from '../src/gemini/state.mjs';
 
 const NEON = 'google/gemini-4-neon';
 const HYDROGEN = 'google/gemini-4-hydrogen';
@@ -137,32 +140,53 @@ async function startGateway(t, socketPath, { diagnostics = false, usageStore } =
   return { port: gw.address().port, logs, config };
 }
 
-test('Google Chat Completions forwards over real UDS with ZERO auth headers, keeps gzip bytes, and falls back on 401/403/429', async t => {
+test('MaaS Chat keeps raw gzip bytes with strict validation; Gemini Chat routes native and falls back on 401', async t => {
   const authMock = await startUDSAuth(t, (call, _req, res, n) => {
-    // Assert gateway never forwards any auth credentials or spoofed vendor headers.
     for (const forbidden of ['authorization', 'x-goog-api-key', 'x-api-key', 'proxy-authorization']) {
       assert.equal(call.headers[forbidden], undefined, `header ${forbidden} leaked to auth.sock`);
     }
-    if (n === 1) {
-      res.writeHead(401, { 'content-type': 'application/json', 'retry-after': '12' });
-      res.end('{"error":{"message":"quota"}}');
+    if (call.url === '/v1/egress/google-ai-platform/chat/completions') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        model: DEEPSEEK,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'maas ok' } }],
+        usage: { prompt_tokens: 6, completion_tokens: 3, total_tokens: 9 },
+      }));
       return;
     }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({
-      model: 'gemini-4-neon',
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '你好 🐈' } }],
-      usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
-    }));
+    if (call.url === '/v1/egress/google-ai-platform/models/gemini-4-neon:generateContent') {
+      res.writeHead(401, { 'content-type': 'application/json', 'retry-after': '12' });
+      res.end('{"error":{"code":401,"status":"UNAUTHENTICATED","message":"quota"}}');
+      return;
+    }
+    if (call.url === '/v1/egress/google-ai-studio-1/models/gemini-4-neon:generateContent') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        candidates: [{ index: 0, finishReason: 'STOP', content: { parts: [{ text: '你好 🐈' }] } }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 },
+      }));
+      return;
+    }
+    res.writeHead(500).end(JSON.stringify({ n }));
   });
 
   const usageStore = new UsageStore(':memory:');
   t.after(() => usageStore.close());
   const gw = await startGateway(t, authMock.socketPath, { diagnostics: true, usageStore });
 
-  const body = { model: NEON, messages: [{ role: 'user', content: '巴黎 🐈' }], [ENV.CLIENT_KEY_SELFUSE]: true };
-  const compressed = gzipSync(JSON.stringify(body));
-  const res = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+  // Strict validation rejects unknown key before reaching auth.
+  const bad = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: DEEPSEEK, messages: [{ role: 'user', content: 'hi' }], extra_body: {} }),
+  });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error.code, 'unknown_parameter');
+  assert.equal(authMock.calls.length, 0);
+
+  // MaaS preserves raw gzip bytes and does not rewrite responses.
+  const maasCompressed = gzipSync(JSON.stringify({ model: DEEPSEEK, messages: [{ role: 'user', content: 'hi' }] }));
+  const maasRes = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`,
@@ -171,68 +195,73 @@ test('Google Chat Completions forwards over real UDS with ZERO auth headers, kee
       'content-encoding': 'gzip',
       'x-request-id': 'spoofed-client-req',
     },
-    body: compressed,
+    body: maasCompressed,
   });
+  assert.equal(maasRes.status, 200);
+  assert.equal((await maasRes.json()).choices[0].message.content, 'maas ok');
+  assert.equal(authMock.calls[0].url, '/v1/egress/google-ai-platform/chat/completions');
+  assert.deepEqual(authMock.calls[0].bytes, maasCompressed);
+  assert.notEqual(authMock.calls[0].headers['x-request-id'], 'spoofed-client-req');
 
-  assert.equal(res.status, 200);
-  const reply = await res.json();
-  assert.equal(reply.choices[0].message.content, '你好 🐈');
+  // Gemini native Chat falls back from AI Platform to AI Studio on 401.
+  const gemRes = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`,
+      'content-type': 'application/json',
+      'content-encoding': 'gzip',
+    },
+    body: gzipSync(JSON.stringify({ model: NEON, messages: [{ role: 'user', content: '巴黎 🐈' }] })),
+  });
+  assert.equal(gemRes.status, 200);
+  assert.equal((await gemRes.json()).choices[0].message.content, '你好 🐈');
+  assert.equal(authMock.calls[1].url, '/v1/egress/google-ai-platform/models/gemini-4-neon:generateContent');
+  assert.equal(authMock.calls[2].url, '/v1/egress/google-ai-studio-1/models/gemini-4-neon:generateContent');
 
-  const [primaryCall, fallbackCall] = authMock.calls;
-  assert.equal(primaryCall.url, '/v1/egress/google-ai-platform/chat/completions');
-  assert.deepEqual(primaryCall.bytes, compressed);
-  assert.notEqual(primaryCall.headers['x-request-id'], 'spoofed-client-req');
-
-  assert.equal(fallbackCall.url, '/v1/egress/google-ai-studio-1/openai/chat/completions');
-  assert.equal(fallbackCall.headers['content-encoding'], undefined);
-  assert.equal(fallbackCall.jsonBody.model, 'gemini-4-neon');
-
-  // Diagnostics redacted client secret and usage attributed exact fallback upstream.
   const diag = JSON.stringify(gw.logs.filter(l => l.event === 'reasoning_diagnostic'));
   assert.ok(!diag.includes(ENV.CLIENT_KEY_SELFUSE));
-  const reqLog = gw.logs.find(l => l.route === '/v1/chat/completions');
-  assert.equal(reqLog.upstream, 'google-ai-studio-1');
-  assert.equal(reqLog.fallback_from, 'google-ai-platform');
-  assert.equal(reqLog.fallback_status, 401);
+  const gemLog = gw.logs.filter(l => l.route === '/v1/chat/completions').find(l => l.model === NEON);
+  assert.equal(gemLog.upstream, 'google-ai-studio-1');
+  assert.equal(gemLog.fallback_from, 'google-ai-platform');
+  assert.equal(gemLog.fallback_status, 401);
 
-  const detailed = usageStore.queryDetailed({ clientIds: ['selfuse'] });
-  assert.equal(detailed.rows.length, 1);
-  assert.equal(detailed.rows[0].upstream, 'google-ai-studio-1');
-  assert.equal(detailed.rows[0].model, NEON);
-  assert.equal(detailed.rows[0].input_tokens, 10);
+  const neonRow = usageStore.queryDetailed({ clientIds: ['selfuse'] }).rows.find(r => r.model === NEON);
+  assert.equal(neonRow.upstream, 'google-ai-studio-1');
+  assert.equal(neonRow.input_tokens, 10);
 });
 
-test('Google Responses SSE/JSON translation, search override, thought signature seal, and codex catalog', async t => {
+test('Google Responses SSE/JSON translation, search override, thought signature seal, MaaS route, and codex catalog', async t => {
   const authMock = await startUDSAuth(t, (call, _req, res) => {
     if (call.url === '/v1/upstreams/chatgpt-personal/models') {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end('{"error":{"code":"not_connected","action":"authorize"}}');
       return;
     }
-    if (call.url === '/v1/egress/google-ai-platform/chat/completions' && call.jsonBody?.stream) {
+    if (call.url === '/v1/egress/google-ai-platform/models/gemini-4-hydrogen:streamGenerateContent') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(`data: ${JSON.stringify({
-        choices: [{
+        candidates: [{
           index: 0,
-          delta: {
-            tool_calls: [{
-              index: 0,
-              id: 'call_patch_1',
-              type: 'function',
-              function: { name: 'apply_patch', arguments: JSON.stringify({ input: '*** Begin Patch\n*** End Patch' }) },
-              extra_content: { google: { thought_signature: 'sig-opaque-xyz' } },
+          finishReason: 'STOP',
+          content: {
+            parts: [{
+              functionCall: {
+                id: 'call_patch_1',
+                name: 'apply_patch',
+                args: { input: '*** Begin Patch\n*** End Patch' },
+              },
+              thoughtSignature: 'sig-opaque-xyz',
             }],
           },
-          finish_reason: 'tool_calls',
         }],
-        usage: { prompt_tokens: 15, completion_tokens: 5, total_tokens: 28, completion_tokens_details: { reasoning_tokens: 8 } },
+        usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 5, thoughtsTokenCount: 8, totalTokenCount: 28 },
       })}\n\n`);
-      res.end('data: [DONE]\n\n');
+      res.end();
       return;
     }
-    if (call.url === '/v1/egress/google-ai-platform/chat/completions') {
+    if (call.url === '/v1/egress/google-ai-platform/models/gemini-4-hydrogen:generateContent') {
       res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
-      res.end('{"error":{"message":"rate"}}');
+      res.end('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"rate"}}');
       return;
     }
     if (call.url === '/v1/egress/google-ai-studio-1/models/gemini-4-hydrogen:generateContent') {
@@ -244,6 +273,20 @@ test('Google Responses SSE/JSON translation, search override, thought signature 
           groundingMetadata: { webSearchQueries: ['node 24'], groundingChunks: [{ web: { uri: 'https://nodejs.org/', title: 'Node.js' } }] },
         }],
         usageMetadata: { promptTokenCount: 8, cachedContentTokenCount: 2, candidatesTokenCount: 4, thoughtsTokenCount: 6, totalTokenCount: 20 },
+      }));
+      return;
+    }
+    if (call.url === '/v1/egress/google-ai-platform/chat/completions') {
+      if (call.jsonBody?.tool_choice?.type === 'allowed_tools') {
+        // Google-shaped error from the OpenAI-compatible endpoint.
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify([{ error: { code: 400, message: 'tool_choice type must be function', status: 'INVALID_ARGUMENT' } }]));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'maas ok' } }],
+        usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
       }));
       return;
     }
@@ -265,7 +308,7 @@ test('Google Responses SSE/JSON translation, search override, thought signature 
   });
   assert.equal(badCodex.status, 400);
 
-  // 2. /v1/responses SSE stream with apply_patch + AES-256-GCM thought signature + no reasoning double count
+  // 2. /v1/responses SSE stream with Gemini native apply_patch + B2 llmb2_ thought signature
   const sseRes = await fetch(`http://127.0.0.1:${gw.port}/v1/responses`, {
     method: 'POST',
     headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
@@ -282,20 +325,47 @@ test('Google Responses SSE/JSON translation, search override, thought signature 
   assert.match(sseText, /event: response\.completed/);
   const completedPayload = JSON.parse(sseText.split('event: response.completed\ndata: ')[1].split('\n\n')[0]);
   assert.equal(completedPayload.response.usage.output_tokens, 13);
+  const reasoning = completedPayload.response.output.find(i => i.type === 'reasoning');
   const ctc = completedPayload.response.output.find(i => i.type === 'custom_tool_call');
-  assert.ok(ctc.encrypted_content.startsWith('gcp1_'));
+  assert.ok(reasoning.encrypted_content.startsWith('llmb2_'));
+  assert.equal(ctc.call_id, 'call_patch_1');
+  assert.equal(ctc.extra_content, undefined);
+  assert.equal(ctc.encrypted_content, undefined);
   assert.deepEqual(
-    openProviderState(ctc.encrypted_content, { key: ENV.CLIENT_KEY_SELFUSE, model: HYDROGEN, callId: 'call_patch_1', name: 'apply_patch' }),
-    { google: { thought_signature: 'sig-opaque-xyz' } }
+    openTurnState(reasoning.encrypted_content, { key: ENV.CLIENT_KEY_SELFUSE, model: HYDROGEN, protocol: 'ai-platform' }),
+    { v: 2, pos: 'before', kind: 'function_call', id: 'call_patch_1', uid: 'call_patch_1', name: 'apply_patch', sig: 'sig-opaque-xyz' },
   );
-  // Also verify replay restores provider state without leaking or failing
-  const replayed = toChatRequest({
+  // Verify replay restores thoughtSignature on Gemini native request
+  const replayBody = validateResponses({
     model: HYDROGEN,
-    input: [{ role: 'user', content: 'edit' }, ctc, { type: 'custom_tool_call_output', call_id: ctc.call_id, output: 'ok' }],
-  }, ENV.CLIENT_KEY_SELFUSE);
-  assert.deepEqual(replayed.chat.messages[1].tool_calls[0].extra_content, { google: { thought_signature: 'sig-opaque-xyz' } });
+    input: [{ role: 'user', content: 'edit' }, reasoning, ctc, { type: 'custom_tool_call_output', call_id: ctc.call_id, output: 'ok' }],
+  });
+  const replayed = responsesToGemini(replayBody, { canonicalModel: HYDROGEN, protocol: 'ai-platform', clientKey: ENV.CLIENT_KEY_SELFUSE });
+  assert.equal(replayed.request.contents[1].parts[0].thoughtSignature, 'sig-opaque-xyz');
+  assert.equal(replayed.request.contents[1].parts[0].functionCall.id, 'call_patch_1');
 
-  // 3. /v1/alpha/search overrides model -> search_model (HYDROGEN), falls back to AI Studio :generateContent
+  // 2b. MaaS non-Google model on /v1/responses stays on /chat/completions
+  const maasRes = await fetch(`http://127.0.0.1:${gw.port}/v1/responses`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: DEEPSEEK, input: 'hi' }),
+  });
+  assert.equal(maasRes.status, 200);
+  assert.equal((await maasRes.json()).output[0].content[0].text, 'maas ok');
+
+  // 2c. MaaS upstream errors are normalized to standard error fields.
+  const maasErr = await fetch(`http://127.0.0.1:${gw.port}/v1/responses`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: DEEPSEEK, input: 'hi', tools: [{ type: 'function', name: 'f' }],
+      tool_choice: { type: 'allowed_tools', mode: 'auto', tools: [{ type: 'function', name: 'f' }] } }),
+  });
+  assert.equal(maasErr.status, 400);
+  assert.deepEqual(await maasErr.json(), { error: {
+    message: 'tool_choice type must be function', type: 'invalid_request_error', param: null, code: 'invalid_argument',
+  } });
+
+  // 3. /v1/alpha/search overrides model -> search_model (HYDROGEN), tries AI Platform then falls back to AI Studio :generateContent
   const searchRes = await fetch(`http://127.0.0.1:${gw.port}/v1/alpha/search`, {
     method: 'POST',
     headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
@@ -304,6 +374,8 @@ test('Google Responses SSE/JSON translation, search override, thought signature 
   assert.equal(searchRes.status, 200);
   const searchJson = await searchRes.json();
   assert.equal(searchJson.results[0].url, 'https://nodejs.org/');
+  assert.ok(authMock.calls.some(c => c.url === '/v1/egress/google-ai-platform/models/gemini-4-hydrogen:generateContent'));
+  assert.ok(authMock.calls.some(c => c.url === '/v1/egress/google-ai-studio-1/models/gemini-4-hydrogen:generateContent'));
 
   // 4. Unauthorized model returns 403 and records upstream="none", upstream_requests=0
   const denied = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
@@ -388,104 +460,94 @@ test('Chat Completions rejects duplicate top-level model keys before reaching au
   assert.equal(authMock.calls.length, 0);
 });
 
-test('Chat Completions carries Gemini thought signatures inside tool call ids across turns', async t => {
+test('Gemini Chat Completions carries thought signatures in llmb2c_ tool call ids with no extra_content or gcp_call_', async t => {
   const TOOLS = [{ type: 'function', function: { name: 'get_weather', parameters: { type: 'object', properties: { city: { type: 'string' } } } } }];
-  const calls = [
-    { id: 'call_A', type: 'function', extra_content: { google: { thought_signature: 'SIG-A' } }, function: { name: 'get_weather', arguments: '{"city":"Paris"}' } },
-    { id: 'call_B', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Lyon"}' } },
-  ];
-  const sseEvents = [
-    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, ...calls[0] }] } }] })}`,
-    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 1, ...calls[1] }] } }] })}`,
-    `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}`,
-    'data: [DONE]',
-  ];
-  const authMock = await startUDSAuth(t, async (call, _req, res) => {
-    if (call.jsonBody?.stream) {
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      const text = sseEvents.map(e => `${e}\r\n\r\n`).join('');
-      // Split inside the first event to exercise line buffering.
-      res.write(text.slice(0, 40));
-      await new Promise(resolve => setTimeout(resolve, 10));
-      res.end(text.slice(40));
-      return;
-    }
+  const authMock = await startUDSAuth(t, (call, _req, res) => {
+    assert.match(call.url, /^\/v1\/egress\/google-ai-platform\/models\/gemini-4-(hydrogen|argon):generateContent$/);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: calls } }] }));
+    res.end(JSON.stringify({
+      candidates: [{
+        index: 0,
+        finishReason: 'STOP',
+        content: {
+          parts: [
+            { functionCall: { id: 'call_A', name: 'get_weather', args: { city: 'Paris' } }, thoughtSignature: 'SIG-A' },
+            { functionCall: { id: 'call_B', name: 'get_weather', args: { city: 'Lyon' } } },
+          ],
+        },
+      }],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+    }));
   });
   const gw = await startGateway(t, authMock.socketPath);
-  const post = (key, body, extraHeaders = {}) => fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+  const post = (key, body) => fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...extraHeaders },
-    body: extraHeaders['content-encoding'] === 'gzip' ? gzipSync(JSON.stringify(body)) : JSON.stringify(body),
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
   });
   const user = { role: 'user', content: 'Weather in Paris and Lyon?' };
 
-  // Turn 1: the signed call gets an opaque id, the unsigned one is unchanged.
-  let res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, messages: [user], tools: TOOLS }, { 'accept-encoding': 'gzip' });
+  let res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, messages: [user], tools: TOOLS });
   assert.equal(res.status, 200);
-  const returned = (await res.json()).choices[0].message.tool_calls;
-  assert.match(returned[0].id, /^gcp_call_/);
+  const body1 = await res.json();
+  const returned = body1.choices[0].message.tool_calls;
+  assert.match(returned[0].id, /^llmb2c_/);
   assert.equal(returned[1].id, 'call_B');
-  assert.equal(authMock.calls[0].headers['accept-encoding'], 'identity');
+  assert.equal(returned[0].extra_content, undefined);
+  assert.ok(!JSON.stringify(body1).includes('gcp_call_'));
+  assert.equal(openChatToolId(returned[0].id, { key: ENV.CLIENT_KEY_SELFUSE, model: HYDROGEN, protocol: 'ai-platform', name: 'get_weather' }).sig, 'SIG-A');
 
-  // Turn 2: a client that drops extra_content still replays the signature (gzip request is re-serialized).
+  // Turn 2 restores signature and original short IDs.
   const history = [
     user,
-    { role: 'assistant', content: null, tool_calls: returned.map(({ extra_content, ...rest }) => rest) },
+    { role: 'assistant', content: null, tool_calls: returned },
     { role: 'tool', tool_call_id: returned[0].id, content: '18C' },
     { role: 'tool', tool_call_id: 'call_B', content: '20C' },
   ];
-  res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, messages: history, tools: TOOLS }, { 'content-encoding': 'gzip' });
+  res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, messages: history, tools: TOOLS });
   assert.equal(res.status, 200);
   await res.arrayBuffer();
-  const sent = authMock.calls[1];
-  assert.equal(sent.headers['content-encoding'], undefined);
-  assert.deepEqual(sent.jsonBody.messages[1].tool_calls.map(c => c.id), ['call_A', 'call_B']);
-  assert.deepEqual(sent.jsonBody.messages[1].tool_calls[0].extra_content, { google: { thought_signature: 'SIG-A' } });
-  assert.equal(sent.jsonBody.messages[1].tool_calls[1].extra_content, undefined);
-  assert.deepEqual(sent.jsonBody.messages.slice(2).map(m => m.tool_call_id), ['call_A', 'call_B']);
+  const sentParts = authMock.calls[1].jsonBody.contents[1].parts;
+  assert.deepEqual(sentParts.map(p => p.functionCall.id), ['call_A', 'call_B']);
+  assert.equal(sentParts[0].thoughtSignature, 'SIG-A');
+  assert.equal(sentParts[1].thoughtSignature, undefined);
+  assert.deepEqual(authMock.calls[1].jsonBody.contents[2].parts.map(p => p.functionResponse.id), ['call_A', 'call_B']);
 
-  // Streaming: only the signed tool call line is rewritten.
-  res = await post(ENV.CLIENT_KEY_SELFUSE, { model: HYDROGEN, stream: true, messages: [user], tools: TOOLS });
-  const lines = (await res.text()).split('\r\n\r\n').filter(Boolean);
-  assert.equal(lines.length, 4);
-  const first = JSON.parse(lines[0].slice(6)).choices[0].delta.tool_calls[0];
-  assert.match(first.id, /^gcp_call_/);
-  assert.deepEqual(lines.slice(1), sseEvents.slice(1));
-
-  // Another key or model cannot open the state; the original id is still restored, without the signature.
+  // Different key or model cannot decrypt llmb2c_: degrades to original id + SKIP_THOUGHT_SIGNATURE.
   res = await post(ENV.CLIENT_KEY_SHARED, { model: ARGON, messages: history, tools: TOOLS });
   assert.equal(res.status, 200);
   await res.arrayBuffer();
-  const other = authMock.calls.at(-1).jsonBody.messages[1].tool_calls[0];
-  assert.equal(other.id, 'call_A');
-  assert.equal(other.extra_content, undefined);
+  const otherParts = authMock.calls[2].jsonBody.contents[1].parts;
+  assert.deepEqual(otherParts.map(p => p.functionCall.id), ['call_A', 'call_B']);
+  assert.equal(otherParts[0].thoughtSignature, SKIP_THOUGHT_SIGNATURE);
 });
 
-test('streamed Gemini thought summaries are moved to reasoning_content', async t => {
-  const events = [
-    { choices: [{ index: 0, delta: { role: 'assistant', content: '**Planning**\n\nThinking about it.', extra_content: { google: { thought: true } } } }] },
-    { choices: [{ index: 0, delta: { role: 'assistant', content: 'The answer is 391.' } }] },
-    { choices: [{ index: 0, delta: { content: '', extra_content: { google: { thought_signature: 'SIG' } } }, finish_reason: 'stop' }] },
-  ].map(e => `data: ${JSON.stringify(e)}`);
-  const authMock = await startUDSAuth(t, (_call, _req, res) => {
+test('streamed Gemini Chat drops thought parts, omits non-standard fields, and emits include_usage chunk + [DONE]', async t => {
+  const authMock = await startUDSAuth(t, (call, _req, res) => {
+    assert.equal(call.url, '/v1/egress/google-ai-platform/models/gemini-4-hydrogen:streamGenerateContent');
+    assert.equal(call.jsonBody.generationConfig?.thinkingConfig?.includeThoughts, undefined);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end([...events, 'data: [DONE]'].map(e => `${e}\n\n`).join(''));
+    res.write(`data: ${JSON.stringify({ candidates: [{ index: 0, content: { parts: [{ thought: true, text: 'secret plan' }] } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ candidates: [{ index: 0, content: { parts: [{ text: 'The answer is 391.' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 6, thoughtsTokenCount: 4, totalTokenCount: 20 } })}\n\n`);
+    res.end();
   });
   const gw = await startGateway(t, authMock.socketPath);
   const res = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json', 'accept-encoding': 'gzip' },
-    body: JSON.stringify({ model: HYDROGEN, stream: true, messages: [{ role: 'user', content: '17*23?' }] }),
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: HYDROGEN, stream: true, stream_options: { include_usage: true }, messages: [{ role: 'user', content: '17*23?' }] }),
   });
   assert.equal(res.status, 200);
-  assert.equal(authMock.calls[0].headers['accept-encoding'], 'identity');
-  const lines = (await res.text()).split('\n\n').filter(Boolean);
-  const first = JSON.parse(lines[0].slice(6)).choices[0].delta;
-  assert.equal(first.content, undefined);
-  assert.equal(first.reasoning_content, '**Planning**\n\nThinking about it.');
-  assert.deepEqual(first.extra_content, { google: { thought: true } });
-  // Lines without a thought flag are relayed byte for byte.
-  assert.deepEqual(lines.slice(1), [...events.slice(1), 'data: [DONE]']);
+  const text = await res.text();
+  assert.ok(!text.includes('reasoning_content'));
+  assert.ok(!text.includes('extra_content'));
+  assert.ok(!text.includes('secret plan'));
+  const frames = text.split('\n\n').filter(Boolean);
+  assert.equal(frames.at(-1), 'data: [DONE]');
+  const chunks = frames.slice(0, -1).map(f => JSON.parse(f.slice(6)));
+  assert.equal(chunks[0].choices[0].delta.content, 'The answer is 391.');
+  assert.equal(chunks[1].choices[0].finish_reason, 'stop');
+  assert.deepEqual(chunks[2].choices, []);
+  assert.equal(chunks[2].usage.completion_tokens, 10);
+  assert.equal(chunks[2].usage.completion_tokens_details.reasoning_tokens, 4);
 });

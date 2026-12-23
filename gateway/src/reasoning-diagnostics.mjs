@@ -42,6 +42,7 @@ export function reasoningFields(body) {
     ['google.thinking_config', body?.google?.thinking_config],
     ['thinking_config', body?.thinking_config],
     ['thinkingConfig', body?.thinkingConfig],
+    ['generationConfig.thinkingConfig', body?.generationConfig?.thinkingConfig],
   ]) {
     for (const key of ['thinking_level', 'thinkingLevel']) {
       if (own(config, key)) result[`${path}.${key}`] = level(config[key]);

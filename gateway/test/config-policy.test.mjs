@@ -136,10 +136,14 @@ test('personal subscription hard guard rejects direct or fallback personal upstr
 });
 
 test('routes and upstreams schema validations enforce compatibility and unambiguity', () => {
-  // Fallback to ai-platform or siwc-responses is forbidden
+  // Fallback to siwc-responses is forbidden; Google bidirectional fallback is allowed.
   const badFallback = structuredClone(TEST_ROUTES);
   badFallback.clients.selfuse.routes[0].fallback = 'chatgpt-personal';
-  assert.throws(() => loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: badFallback, codexModels: TEST_CODEX }), /can only fallback to an ai-studio/);
+  assert.throws(() => loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: badFallback, codexModels: TEST_CODEX }), /can only fallback to a Google upstream/);
+
+  const studioToPlatform = structuredClone(TEST_ROUTES);
+  studioToPlatform.clients.selfuse.routes[1].fallback = 'google-ai-platform';
+  assert.doesNotThrow(() => loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: studioToPlatform, codexModels: TEST_CODEX }));
 
   const selfFallback = structuredClone(TEST_ROUTES);
   selfFallback.clients.selfuse.routes[1].fallback = 'google-ai-studio-1';

@@ -301,8 +301,8 @@ function validateFallbackCompatibility(clientId, primary, fallback) {
     throw new Error(`client "${clientId}" fallback cannot be the same as upstream "${primary.slot}"`);
   }
   if (primary.protocol === 'ai-platform' || primary.protocol === 'ai-studio') {
-    if (fallback.protocol !== 'ai-studio') {
-      throw new Error(`client "${clientId}" ${primary.protocol} upstream "${primary.slot}" can only fallback to an ai-studio upstream`);
+    if (fallback.protocol !== 'ai-platform' && fallback.protocol !== 'ai-studio') {
+      throw new Error(`client "${clientId}" ${primary.protocol} upstream "${primary.slot}" can only fallback to a Google upstream`);
     }
     return;
   }
