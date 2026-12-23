@@ -422,3 +422,25 @@ test('usage-cli.mjs and migrate-usage-cli.mjs preserve legacy hourly + pre-hourl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('billable output includes thinking tokens reported separately or only via total_tokens', () => {
+  const store = new UsageStore(':memory:', { timezone: 'UTC' });
+  try {
+    const record = (upstream, usage) => store.record({
+      clientId: 'selfuse', upstream, route: '/v1/chat/completions', model: 'google/gemini-4-hydrogen',
+      success: true, interrupted: false, upstreamCalled: true, usage: normalizeUsage(usage), at: new Date('2026-12-23T08:00:00Z'),
+    });
+    // Measured shapes: AI Platform reports reasoning_tokens; AI Studio only reflects thinking in total_tokens.
+    record('google-ai-platform', { prompt_tokens: 91, completion_tokens: 6, total_tokens: 436, completion_tokens_details: { reasoning_tokens: 339 } });
+    record('google-ai-studio-1', { prompt_tokens: 91, completion_tokens: 6, total_tokens: 416 });
+    // OpenAI convention: reasoning already inside completion_tokens.
+    record('chatgpt-personal', { prompt_tokens: 50, completion_tokens: 120, total_tokens: 170, completion_tokens_details: { reasoning_tokens: 100 } });
+    // No thinking at all.
+    record('google-ai-studio-2', { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 });
+    const out = Object.fromEntries(store.queryDetailed({ clientIds: ['selfuse'] }).rows
+      .map(row => [row.upstream, row.output_tokens_with_reasoning]));
+    assert.deepEqual(out, { 'google-ai-platform': 345, 'google-ai-studio-1': 325, 'chatgpt-personal': 120, 'google-ai-studio-2': 4 });
+  } finally {
+    store.close();
+  }
+});

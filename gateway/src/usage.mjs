@@ -19,7 +19,12 @@ export const USAGE_COUNTERS = Object.freeze([
   'total_tokens',
 ]);
 
-const OUTPUT_WITH_REASONING_EXPR = 'output_tokens + MIN(reasoning_output_tokens, MAX(total_tokens - input_tokens - output_tokens, 0))';
+// Billable output including thinking. OpenAI counts reasoning inside completion_tokens (gap = 0);
+// Google AI Platform reports it separately and adds it to total_tokens; Google AI Studio's
+// OpenAI-compatible endpoint adds it to total_tokens without reporting reasoning_tokens at all.
+const OUTPUT_WITH_REASONING_EXPR = 'output_tokens + CASE WHEN reasoning_output_tokens > 0'
+  + ' THEN MIN(reasoning_output_tokens, MAX(total_tokens - input_tokens - output_tokens, 0))'
+  + ' ELSE MAX(total_tokens - input_tokens - output_tokens, 0) END';
 const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
 function tokenBreakdown(row) {
