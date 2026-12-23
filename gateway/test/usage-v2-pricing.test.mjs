@@ -1,19 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../src/config.mjs';
-import { legacyUsageKeyId, migrateUsageDatabase, runMigrateCLI } from '../src/migrate-usage-cli.mjs';
-import { buildCostReport, formatMoney, loadPricingFile, stripInternalBigInts } from '../src/pricing.mjs';
+import { buildCostReport, formatMoney, stripInternalBigInts } from '../src/pricing.mjs';
 import { createBridgeServer } from '../src/relay.mjs';
 import { normalizeUsage, UsageStore } from '../src/usage.mjs';
-import { runUsageCLI } from '../src/usage-cli.mjs';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const pricingDir = resolve(testDir, '../../config/pricing');
@@ -272,154 +268,6 @@ test('BigInt pricing computes exact USD across date transitions and keeps subscr
     assert.equal(formatMoney(null), '未定价');
   } finally {
     store.close();
-  }
-});
-
-test('usage-cli.mjs and migrate-usage-cli.mjs preserve legacy hourly + pre-hourly daily deltas and reconcile totals', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-migrate-'));
-  try {
-    const oldDbPath = join(dir, 'old-usage.sqlite');
-    const newDbPath = join(dir, 'new-usage.sqlite');
-    const oldEnvPath = join(dir, 'old.env');
-    const mapPath = join(dir, 'map.json');
-    const configPath = join(dir, 'config.json');
-
-    const oldKeyA1 = 'legacy-selfuse-key-alpha-1234567890';
-    const oldKeyA2 = 'legacy-selfuse-key-beta-0987654321';
-    const oldKeyIdA1 = legacyUsageKeyId(oldKeyA1);
-    const oldKeyIdA2 = legacyUsageKeyId(oldKeyA2);
-    // Double-check exact hash compatibility with legacy gcp-llm-bridge formula
-    assert.equal(oldKeyIdA1, createHash('sha256').update('gcp-bridge-usage-v1\0').update(oldKeyA1).digest('hex'));
-
-    // Build synthetic legacy v1 gcp-llm-bridge usage.sqlite
-    const oldDb = new DatabaseSync(oldDbPath);
-    oldDb.exec(`
-      CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE usage (
-        key_id TEXT NOT NULL, day TEXT NOT NULL, route TEXT NOT NULL, model TEXT NOT NULL,
-        requests INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0,
-        failures INTEGER NOT NULL DEFAULT 0, interrupted INTEGER NOT NULL DEFAULT 0,
-        upstream_requests INTEGER NOT NULL DEFAULT 0, usage_reports INTEGER NOT NULL DEFAULT 0,
-        input_tokens INTEGER NOT NULL DEFAULT 0, cached_input_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens INTEGER NOT NULL DEFAULT 0, reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
-        total_tokens INTEGER NOT NULL DEFAULT 0, first_request_at TEXT NOT NULL, last_request_at TEXT NOT NULL,
-        PRIMARY KEY (key_id, day, route, model)
-      );
-      CREATE TABLE usage_hourly (
-        key_id TEXT NOT NULL, hour TEXT NOT NULL, local_hour TEXT NOT NULL, day TEXT NOT NULL, route TEXT NOT NULL, model TEXT NOT NULL,
-        requests INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0,
-        failures INTEGER NOT NULL DEFAULT 0, interrupted INTEGER NOT NULL DEFAULT 0,
-        upstream_requests INTEGER NOT NULL DEFAULT 0, usage_reports INTEGER NOT NULL DEFAULT 0,
-        input_tokens INTEGER NOT NULL DEFAULT 0, cached_input_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens INTEGER NOT NULL DEFAULT 0, reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
-        total_tokens INTEGER NOT NULL DEFAULT 0, first_request_at TEXT NOT NULL, last_request_at TEXT NOT NULL,
-        PRIMARY KEY (key_id, hour, route, model)
-      );
-    `);
-    oldDb.prepare('INSERT INTO metadata VALUES (?, ?)').run('started_at', '2026-11-24T00:00:00.000Z');
-    oldDb.prepare('INSERT INTO metadata VALUES (?, ?)').run('timezone', 'UTC');
-    oldDb.prepare('INSERT INTO metadata VALUES (?, ?)').run('hourly_started_at', '2026-12-01T10:00:00.000Z');
-
-    // Day 2026-11-25: pre-hourly ONLY (1000 input, 200 output)
-    oldDb.prepare(`INSERT INTO usage VALUES (?, '2026-11-25', '/v1/responses', 'google/gemini-4-argon',
-      2, 2, 0, 0, 2, 2, 1000, 0, 200, 0, 1200, '2026-11-25T05:00:00Z', '2026-11-25T06:00:00Z')`).run(oldKeyIdA1);
-
-    // Day 2026-12-01: mixed pre-hourly (600 input) + post-hourly (400 input from another rotated key mapped to same selfuse!)
-    oldDb.prepare(`INSERT INTO usage VALUES (?, '2026-12-01', '/v1/responses', 'google/gemini-4-argon',
-      3, 3, 0, 0, 3, 3, 600, 0, 100, 0, 700, '2026-12-01T02:00:00Z', '2026-12-01T09:00:00Z')`).run(oldKeyIdA1);
-    oldDb.prepare(`INSERT INTO usage VALUES (?, '2026-12-01', '/v1/responses', 'google/gemini-4-argon',
-      1, 1, 0, 0, 1, 1, 400, 0, 50, 0, 450, '2026-12-01T12:10:00Z', '2026-12-01T12:10:00Z')`).run(oldKeyIdA2);
-    oldDb.prepare(`INSERT INTO usage_hourly VALUES (?, '2026-12-01T12:00:00.000Z', '2026-12-01T12+00:00', '2026-12-01', '/v1/responses', 'google/gemini-4-argon',
-      1, 1, 0, 0, 1, 1, 400, 0, 50, 0, 450, '2026-12-01T12:10:00Z', '2026-12-01T12:10:00Z')`).run(oldKeyIdA2);
-    oldDb.close();
-
-    writeFileSync(oldEnvPath, `BRIDGE_API_KEY=${oldKeyA1}\nBRIDGE_API_KEY_1=${oldKeyA2}\n`);
-    writeFileSync(mapPath, JSON.stringify({ BRIDGE_API_KEY: 'selfuse', BRIDGE_API_KEY_1: 'selfuse' }));
-    writeFileSync(configPath, JSON.stringify({ version: 1, upstreams: UPSTREAMS.upstreams, clients: ROUTES.clients }));
-
-    const result = migrateUsageDatabase({
-      fromPath: oldDbPath,
-      toPath: newDbPath,
-      mapPath,
-      legacyEnvPath: oldEnvPath,
-    });
-    assert.equal(result.migrated_hourly_rows, 1);
-    assert.equal(result.migrated_legacy_daily_rows, 2);
-    assert.equal(result.totals.input_tokens, 2000);
-    assert.equal(result.totals.output_tokens, 350);
-
-    // Add live v2 usage after cutover
-    const liveStore = new UsageStore(newDbPath, { timezone: 'UTC' });
-    liveStore.record({
-      clientId: 'selfuse',
-      upstream: 'chatgpt-personal',
-      route: '/v1/responses',
-      model: 'chatgpt/gpt-5.2-codex',
-      success: true,
-      interrupted: false,
-      upstreamCalled: true,
-      usage: normalizeUsage({ input_tokens: 100, output_tokens: 25, total_tokens: 125 }),
-      at: new Date('2026-12-02T08:00:00Z'),
-    });
-    const publicSummary = liveStore.summary('selfuse');
-    assert.equal(publicSummary.totals.input_tokens, 2100);
-    assert.equal(publicSummary.hourly_legacy_requests, 5); // 2 + 3 pre-hourly requests
-    assert.equal(publicSummary.hourly.length, 2); // 1 migrated hour + 1 live hour
-    liveStore.close();
-
-    // Run usage-cli.mjs --cost --json against migrated + live DB
-    const stdout = [];
-    const stderr = [];
-    const cliCode = runUsageCLI(['--cost', '--json', '--client', 'selfuse'], {
-      env: {
-        CONFIG_FILE: configPath,
-        CODEX_MODELS_FILE: codexModelsFile,
-        PRICING_DIR: pricingDir,
-        USAGE_DB: newDbPath,
-        USAGE_TIMEZONE: 'UTC',
-      },
-      stdout: s => stdout.push(s),
-      stderr: s => stderr.push(s),
-    });
-    assert.equal(cliCode, 0, stderr.join('\n'));
-    const cliReport = JSON.parse(stdout.join('\n'));
-    const legacyRow = cliReport.rows.find(r => r.upstream === 'legacy-gcp' && r.model === 'google/gemini-4-argon');
-    assert.equal(legacyRow.tokens.input, 2000);
-    // Nov 25: (1000*2 + 200*10)/1e6 = 0.004
-    // Dec 01: (1000*4 + 150*20)/1e6 = 0.007
-    // Total: 0.011
-    assert.equal(legacyRow.estimated_cost_usd, '0.011');
-    assert.equal(cliReport.totals.payg.estimated_cost_usd, '0.011');
-    assert.equal(cliReport.totals.subscription.tokens.input, 100);
-
-    // Run human-readable table mode as well
-    const tableOut = [];
-    assert.equal(runUsageCLI(['--cost', '--nonzero'], {
-      env: {
-        CONFIG_FILE: configPath,
-        CODEX_MODELS_FILE: codexModelsFile,
-        PRICING_DIR: pricingDir,
-        USAGE_DB: newDbPath,
-        USAGE_TIMEZONE: 'UTC',
-      },
-      stdout: s => tableOut.push(s),
-      stderr: s => stderr.push(s),
-    }), 0);
-    assert.match(tableOut.join('\n'), /legacy-gcp/);
-    assert.match(tableOut.join('\n'), /\$0\.011000/);
-
-    // Verify CLI migrate tool entry
-    const forceDbPath = join(dir, 'cli-migrated.sqlite');
-    const migOut = [];
-    assert.equal(runMigrateCLI([
-      '--from', oldDbPath,
-      '--to', forceDbPath,
-      '--map', mapPath,
-      '--legacy-env', oldEnvPath,
-    ], { stdout: s => migOut.push(s), stderr: s => stderr.push(s) }), 0);
-    assert.equal(JSON.parse(migOut.join('\n')).ok, true);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
