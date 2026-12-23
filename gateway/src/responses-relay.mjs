@@ -3,7 +3,7 @@ import { createGoogleChatTransport } from './auth-transport.mjs';
 import { BODY_LIMIT, readBody, parseJSON } from './body.mjs';
 import { embeddingModels } from './embeddings.mjs';
 import { reasoningFields, requestShape } from './reasoning-diagnostics.mjs';
-import { ResponsesError, ResponsesStream, fromChatResponse, toChatRequest } from './responses.mjs';
+import { ResponsesError, ResponsesStream, applyGeminiThinking, fromChatResponse, toChatRequest } from './responses.mjs';
 import { toSearchRequest, fromSearchResponse, studioSearchCompletion } from './search.mjs';
 import { json, object, redact } from './utils.mjs';
 
@@ -456,7 +456,8 @@ export async function relayResponses(req, res, config, {
     }
 
     // Branch B: Google AI Platform / AI Studio stateless Responses translation.
-    const { chat, customTools, toolNames } = toChatRequest(body, client.key);
+    const { chat, customTools, toolNames, reasoningSummary } = toChatRequest(body, client.key);
+    if (routeMatch.canonicalModel.startsWith('google/gemini')) applyGeminiThinking(chat, { summary: reasoningSummary });
     if (diagnosticLog) {
       const fields = reasoningFields(chat);
       diagnosticLog('reasoning_diagnostic', { inspection: 'ok', fields, request_shape: requestShape(chat), present: Object.keys(fields).length > 0 });

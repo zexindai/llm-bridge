@@ -1,5 +1,6 @@
 import { Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
+import { createThoughtSplitter } from './gemini-thoughts.mjs';
 import { providerCallId, restoreProviderCall, sealProviderState, unwrapProviderCallId } from './provider-state.mjs';
 
 const JSON_LIMIT = 64 * 1024 * 1024;
@@ -57,17 +58,12 @@ export function restoreChatToolState(chat, context) {
   return true;
 }
 
-// Streamed Gemini thought summaries arrive as ordinary delta.content flagged with
-// extra_content.google.thought (no <think> tags, unlike non-streamed replies). Move
-// them to delta.reasoning_content, which OpenAI-compatible clients show as reasoning.
-function moveThoughts(value) {
+// Move streamed Gemini thought summaries to delta.reasoning_content (see gemini-thoughts.mjs),
+// which OpenAI-compatible clients show as reasoning.
+function moveThoughts(value, split) {
   let changed = false;
   for (const choice of Array.isArray(value?.choices) ? value.choices : []) {
-    const delta = choice?.delta;
-    if (delta?.extra_content?.google?.thought !== true || typeof delta.content !== 'string') continue;
-    delta.reasoning_content = (typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '') + delta.content;
-    delete delta.content;
-    changed = true;
+    if (choice?.index === 0 || choice?.index === undefined) changed = split(choice?.delta) || changed;
   }
   return changed;
 }
@@ -84,17 +80,18 @@ export function chatResponseRewriter(headers, { seal = null } = {}) {
   let chunks = [];
   let size = 0;
   let overflow = false;
+  const split = createThoughtSplitter();
 
   const rewriteLine = line => {
     const cr = line.endsWith('\r');
     const body = cr ? line.slice(0, -1) : line;
     if (!body.startsWith('data:')) return line;
     const payload = body.slice(5).replace(/^ /, '');
-    if (!payload.includes('extra_content')) return line;
+    if (!payload.includes('extra_content') && !payload.includes('</th')) return line;
     try {
       const value = JSON.parse(payload);
       const sealed = seal ? sealChoices(value, seal, 'delta') : false;
-      const moved = moveThoughts(value);
+      const moved = moveThoughts(value, split);
       if (!sealed && !moved) return line;
       return `data: ${JSON.stringify(value)}${cr ? '\r' : ''}`;
     } catch {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { citations, searchEvidence, webSearchItem, validateSearchOptions, functionName } from './search.mjs';
 import { ResponsesError } from './responses-error.mjs';
+import { createThoughtSplitter } from './gemini-thoughts.mjs';
 import { sealProviderState, openProviderState, providerCallId, restoreProviderCall } from './provider-state.mjs';
 import { object } from './utils.mjs';
 export { ResponsesError } from './responses-error.mjs';
@@ -194,9 +195,18 @@ export function toChatRequest(body, providerKey) {
   for (const name of ['temperature', 'top_p', 'top_logprobs', 'user', 'parallel_tool_calls']) if (body[name] != null) chat[name] = body[name];
   if (body.top_logprobs != null) chat.logprobs = true;
   if (body.max_output_tokens !== undefined) chat.max_tokens = body.max_output_tokens;
+  let reasoningSummary = false;
   if (body.reasoning != null) {
     requireValue(object(body.reasoning), 'reasoning must be an object.', 'reasoning');
-    if (body.reasoning.effort !== undefined) chat.reasoning_effort = string(body.reasoning.effort, 'reasoning.effort');
+    if (body.reasoning.effort != null) chat.reasoning_effort = string(body.reasoning.effort, 'reasoning.effort');
+    if (body.reasoning.summary != null) reasoningSummary = string(body.reasoning.summary, 'reasoning.summary') !== 'none';
+  }
+  // Clients that build Responses requests from Chat Completions settings (Open WebUI)
+  // send these Chat-style fields as is; honor them instead of dropping them silently.
+  if (chat.reasoning_effort === undefined && body.reasoning_effort != null) chat.reasoning_effort = string(body.reasoning_effort, 'reasoning_effort');
+  if (body.extra_body != null) {
+    requireValue(object(body.extra_body), 'extra_body must be an object.', 'extra_body');
+    chat.extra_body = structuredClone(body.extra_body);
   }
   if (body.text != null) {
     requireValue(object(body.text), 'text must be an object.', 'text');
@@ -233,8 +243,29 @@ export function toChatRequest(body, providerKey) {
     }
   }
   if (chat.stream) chat.stream_options = { include_usage: true };
-  return { chat, customTools, toolNames };
+  return { chat, customTools, toolNames, reasoningSummary };
 }
+
+/**
+ * Fold Responses reasoning settings into Gemini's thinking_config for Google Gemini models.
+ * Google rejects reasoning_effort together with thinking_config, and only thinking_config
+ * can request thought summaries.
+ */
+export function applyGeminiThinking(chat, { summary = false } = {}) {
+  const google = object(chat.extra_body?.google) ? chat.extra_body.google : undefined;
+  const existing = object(google?.thinking_config) ? google.thinking_config : undefined;
+  if (!summary && !existing) return chat;
+  const config = { ...existing };
+  if (config.thinking_level === undefined && config.thinking_budget === undefined && chat.reasoning_effort !== undefined) {
+    config.thinking_level = chat.reasoning_effort;
+  }
+  if (summary && config.include_thoughts === undefined) config.include_thoughts = true;
+  chat.extra_body = { ...chat.extra_body, google: { ...google, thinking_config: config } };
+  delete chat.reasoning_effort;
+  return chat;
+}
+
+const THOUGHT_BLOCK = /^\s*<(think|thought)>([\s\S]*?)<\/\1>\s*/;
 
 const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
@@ -243,11 +274,13 @@ function usage(value) {
   const input = tokenCount(value.prompt_tokens);
   const output = tokenCount(value.completion_tokens);
   const cached = tokenCount(value.prompt_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens);
-  const reasoning = tokenCount(value.completion_tokens_details?.reasoning_tokens);
+  const reported = value.completion_tokens_details?.reasoning_tokens;
   const total = Number.isSafeInteger(value.total_tokens) && value.total_tokens >= 0 ? value.total_tokens : input + output;
-  // Vertex Gemini/Grok may report reasoning outside completion_tokens; other
-  // providers include it. Add only reported reasoning not already in output.
-  const outputWithReasoning = output + Math.min(reasoning, Math.max(total - input - output, 0));
+  // Google AI Platform reports reasoning outside completion_tokens; Google AI Studio leaves it
+  // out of completion_tokens without reporting it; OpenAI-style providers include it (gap 0).
+  const gap = Math.max(total - input - output, 0);
+  const reasoning = Number.isSafeInteger(reported) && reported > 0 ? reported : gap;
+  const outputWithReasoning = output + Math.min(reasoning, gap);
   return {
     input_tokens: input,
     input_tokens_details: { cached_tokens: cached },
@@ -317,6 +350,14 @@ export function fromChatResponse(value, body, customTools = new Set(), toolNames
   if (evidence) {
     response.output.push(webSearchItem(evidence));
     if (evidence.google) response.google = evidence.google;
+  }
+  // Non-streamed Gemini thought summaries arrive inline as <think> or <thought> blocks.
+  if (message.extra_content?.google?.thought === true && typeof message.content === 'string') {
+    const block = THOUGHT_BLOCK.exec(message.content);
+    if (block) {
+      message.reasoning_content = (message.reasoning_content ?? '') + block[2].trim();
+      message.content = message.content.slice(block[0].length);
+    }
   }
   if (message.reasoning_content) response.output.push({ id: id('rs'), type: 'reasoning', summary: [], content: [{ type: 'reasoning_text', text: message.reasoning_content }] });
   if (typeof message.content === 'string' && message.content.length) response.output.push({ id: id('msg'), type: 'message', status: incomplete ? 'incomplete' : 'completed',
@@ -409,6 +450,8 @@ export class ResponsesStream {
     if (!choice) return;
     if (this.finishReason) throw new ResponsesError('Upstream sent data after the completion finished.', null, 'upstream_protocol_error', 502);
     const delta = choice.delta ?? {};
+    // Streamed Gemini thought summaries are plain content flagged with extra_content.google.thought.
+    (this.splitThoughts ??= createThoughtSplitter())(delta);
     if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) this.part('reasoning_text', delta.reasoning_content, 'reasoning');
     if (typeof delta.content === 'string' && delta.content) this.part('output_text', delta.content, 'message', delta.extra_content, choice.logprobs?.content ?? []);
     else if (delta.extra_content && this.message) this.message.item.extra_content = mergeExtra(this.message.item.extra_content, delta.extra_content);
