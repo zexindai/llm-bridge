@@ -30,7 +30,12 @@
    cp config.example.json config.json
    ```
 
-   分别填写宿主机端口与客户端密钥（`.env` 中的 `BIND_IP`/`PORT`/`USAGE_DATA_DIR` 与长度不少于 24 字符的 `CLIENT_KEY_*`）、上游 Google API Key（`auth.env` 中的 `UPSTREAM_*`）及路由配置（`config.json`）。客户端密钥放在 `.env`，上游密钥放在 `auth.env`。
+   默认的 `config.example.json` 是最小配置：一个 Google AI Studio 上游、一个客户端，只需填写两个值：
+
+   - `auth.env`：`UPSTREAM_GOOGLE_AI_STUDIO_KEY_1`，在 https://aistudio.google.com/apikey 申请的 Google AI Studio API Key
+   - `.env`：`CLIENT_KEY_DEFAULT`，不少于 24 字符的随机字符串（例如 `openssl rand -hex 24`），客户端以 Bearer Token 方式使用
+
+   如需 Google AI Platform（Gemini 及 DeepSeek、GLM 等 MaaS 模型）、主备切换、ChatGPT OAuth 或多个客户端，请改用 `config.full-example.json`，并取消 `.env` 与 `auth.env` 中相应变量的注释。`config.json` 中的每个上游和客户端都必须填写真实密钥，用不到的请删除。详见 [配置与路由](docs/zh-CN/configuration.md)。
 
 2. 启动前检查 `config.json` 配置：
 

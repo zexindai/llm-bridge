@@ -8,7 +8,7 @@ Configuration uses 3 local files in the repository root and 2 static catalogs un
 | --- | --- | --- | --- |
 | `.env` | Host Compose settings (`BIND_IP`, `PORT`, `USAGE_DATA_DIR`), `gateway` options, and client `CLIENT_KEY_*` keys | Host Compose & `gateway` | `0600`, gitignored (template: `.env.example`) |
 | `auth.env` | Upstream `UPSTREAM_*` static API keys | `auth` | `0600`, gitignored (template: `auth.env.example`) |
-| `config.json` | Upstream slots (`upstreams`) and client routing rules (`clients`) | `gateway` & `auth` (`:ro`) | Gitignored (template: `config.example.json`) |
+| `config.json` | Upstream slots (`upstreams`) and client routing rules (`clients`) | `gateway` & `auth` (`:ro`) | Gitignored (templates: `config.example.json` minimal, `config.full-example.json` all features) |
 | `config/codex/models.json` | Codex model catalog for `GET /v1/codex/models` | `gateway` (`:ro`) | Tracked in repo |
 | `config/pricing/*.json` | USD token pricing snapshots (`gcp-global-standard.json`, `google-ai-studio-paid.json`) | `gateway` (`:ro`) | Tracked in repo |
 
@@ -35,7 +35,7 @@ cp auth.env.example auth.env && chmod 600 auth.env
 
 ## 2. Routing Configuration (config.json)
 
-`config.json` is validated on startup; invalid schemas, unknown fields, or duplicate keys exit with an error.
+`config.json` is validated on startup; invalid schemas, unknown fields, or duplicate keys exit with an error. Every `api_key` upstream needs a real key in `auth.env` and every client a real key in `.env`; empty values and `replace-me` placeholders are rejected, so delete upstreams and clients you do not use. `config.example.json` is the minimal AI Studio setup; `config.full-example.json` shows AI Platform with MaaS models, fallback, ChatGPT OAuth, and multiple clients.
 
 - **`upstreams`** (read by `auth` and `gateway`):
   - `ai-platform` (`vendor: "google"`, `auth.type: "api_key"`): requires GCP `project_id` and `embedding_location` (default `us-central1`).
@@ -76,7 +76,7 @@ docker compose run --rm --no-deps --entrypoint node gateway src/policy-cli.mjs
 
 ```bash
 docker compose exec -T gateway node src/usage-cli.mjs --cost
-docker compose exec -T gateway node src/usage-cli.mjs --cost --month 2026-12 --client selfuse --nonzero
+docker compose exec -T gateway node src/usage-cli.mjs --cost --month 2026-12 --client default --nonzero
 docker compose exec -T gateway node src/usage-cli.mjs --cost --upstream legacy-gcp --json
 ```
 

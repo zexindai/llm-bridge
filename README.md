@@ -30,7 +30,12 @@ Requires Docker Compose 2.30.0 or newer. See [Deployment & Operations](docs/en/o
    cp config.example.json config.json
    ```
 
-   Edit `.env` (`BIND_IP`, `PORT`, `USAGE_DATA_DIR`, and `CLIENT_KEY_*` >= 24 chars), `auth.env` (Google `UPSTREAM_*` keys), and `config.json` (GCP `project_id`, `upstreams`, and `clients` routes). Keep client keys in `.env` and upstream keys in `auth.env`.
+   The default `config.example.json` is a minimal setup with one Google AI Studio upstream and one client, so only two values are needed:
+
+   - `auth.env`: `UPSTREAM_GOOGLE_AI_STUDIO_KEY_1`, a Google AI Studio API key from https://aistudio.google.com/apikey
+   - `.env`: `CLIENT_KEY_DEFAULT`, a random key of at least 24 characters (for example `openssl rand -hex 24`) that clients send as their Bearer token
+
+   For Google AI Platform (Gemini and MaaS models such as DeepSeek and GLM), fallback, ChatGPT OAuth, and multiple clients, start from `config.full-example.json` instead and uncomment the extra keys in `.env` and `auth.env`. Every upstream and client in `config.json` needs a real key, so remove the ones you do not use. See [Configuration & Routing](docs/en/configuration.md).
 
 2. Validate `config.json` before starting:
 

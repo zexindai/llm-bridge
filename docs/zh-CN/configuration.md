@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | `.env` | 宿主机 Compose 参数（`BIND_IP`、`PORT`、`USAGE_DATA_DIR`）、网关运行参数与客户端 `CLIENT_KEY_*` | 宿主机 Compose 与 `gateway` | `0600`，`.gitignore` 排除（模板：`.env.example`） |
 | `auth.env` | 上游静态 `UPSTREAM_*` API Key | `auth` | `0600`，`.gitignore` 排除（模板：`auth.env.example`） |
-| `config.json` | 上游槽位（`upstreams`）与客户端路由规则（`clients`） | `gateway` 与 `auth`（只读） | `.gitignore` 排除（模板：`config.example.json`） |
+| `config.json` | 上游槽位（`upstreams`）与客户端路由规则（`clients`） | `gateway` 与 `auth`（只读） | `.gitignore` 排除（模板：最小配置 `config.example.json`，完整功能 `config.full-example.json`） |
 | `config/codex/models.json` | 供 `GET /v1/codex/models` 使用的 Codex 模型目录 | `gateway`（只读） | 随仓库维护 |
 | `config/pricing/*.json` | 美元 Token 价格快照（`gcp-global-standard.json`、`google-ai-studio-paid.json`） | `gateway`（只读） | 随仓库维护 |
 
@@ -35,7 +35,7 @@ cp auth.env.example auth.env && chmod 600 auth.env
 
 ## 2. 路由配置（config.json）
 
-`config.json` 在启动时进行校验；存在结构错误、未知字段或重复 JSON 键时会报错退出。
+`config.json` 在启动时进行校验；存在结构错误、未知字段或重复 JSON 键时会报错退出。每个 `api_key` 上游都必须在 `auth.env` 中有真实密钥，每个客户端都必须在 `.env` 中有真实密钥；空值和 `replace-me` 占位符会被拒绝，用不到的上游和客户端请删除。`config.example.json` 是基于 AI Studio 的最小配置，`config.full-example.json` 演示 AI Platform（含 MaaS 模型）、主备切换、ChatGPT OAuth 与多客户端。
 
 - **`upstreams` 段**（`auth` 与 `gateway` 共用）：
   - `ai-platform`（`vendor: "google"`, `auth.type: "api_key"`）：需配置 GCP `project_id` 与 `embedding_location`（默认 `us-central1`）。
@@ -76,7 +76,7 @@ docker compose run --rm --no-deps --entrypoint node gateway src/policy-cli.mjs
 
 ```bash
 docker compose exec -T gateway node src/usage-cli.mjs --cost
-docker compose exec -T gateway node src/usage-cli.mjs --cost --month 2026-12 --client selfuse --nonzero
+docker compose exec -T gateway node src/usage-cli.mjs --cost --month 2026-12 --client default --nonzero
 docker compose exec -T gateway node src/usage-cli.mjs --cost --upstream legacy-gcp --json
 ```
 
