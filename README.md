@@ -7,6 +7,17 @@ A self-hosted LLM API gateway and credential service built with Node.js 24 and G
 - **`gateway` (Node.js 24)**: Authenticates client Bearer keys, routes `(client_id, model)` requests to configured upstreams with optional fallback, translates and forwards Google (AI Platform & AI Studio) and OpenAI ChatGPT OAuth (`/v1/responses`) APIs, and records SQLite usage and cost estimates.
 - **`auth` (Go 1.24)**: Holds upstream API keys (`auth.env`) and OAuth sessions (`auth-credentials` volume), serves `gateway` over a Unix socket (`app.sock`), and provides CLI slot management (`admin.sock`) and on-demand LAN HTTPS browser OAuth pairing (`authorize` profile).
 
+## Container Images
+
+Both images are published together from the same release tag (`1.0.0`, `latest`) for `linux/amd64` and `linux/arm64`, and `compose.yaml` pulls both:
+
+| Image | Role |
+| --- | --- |
+| [`ghcr.io/zexindai/llm-bridge-gateway`](https://github.com/zexindai/llm-bridge/pkgs/container/llm-bridge-gateway) | Client-facing API gateway (Node.js 24). Holds no upstream keys or OAuth tokens. |
+| [`ghcr.io/zexindai/llm-bridge-auth`](https://github.com/zexindai/llm-bridge/pkgs/container/llm-bridge-auth) | Credential service (Go static binary on distroless, no shell, no TCP port). Also used by the one-off `authorize` and `manager` commands. |
+
+They are kept separate on purpose: if the internet-facing `gateway` is compromised, upstream credentials stay isolated in `auth`, reachable only through the read-only `app.sock` Unix socket. Always run the same version of both images.
+
 ## Quick Start
 
 Requires Docker Compose 2.30.0 or newer. See [Deployment & Operations](docs/en/operations.md) for prebuilt vs. local-build workflows and OAuth pairing details.

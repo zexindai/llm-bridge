@@ -7,6 +7,17 @@
 - **`gateway`（Node.js 24）**：负责客户端 Bearer Key 鉴权、`(client_id, model)` 路由与备选切换、Google（AI Platform / AI Studio）及 OpenAI ChatGPT OAuth（`/v1/responses`）协议转换与转发，并将请求用量写入 SQLite 进行统计与费用估算。`gateway` 不保存上游密钥，通过 Unix Socket 向 `auth` 发起上游请求。
 - **`auth`（Go 1.24）**：统一保存静态上游 API Key（`auth.env`）与 OAuth 会话凭据（`auth-credentials` 卷），通过 `app.sock` 为 `gateway` 提供上游代理，并通过 `admin.sock` 和临时 `authorize` 容器支持命令行管理与局域网 HTTPS 浏览器配对。
 
+## 容器镜像
+
+两个镜像由同一个版本 tag 同时发布（`1.0.0`、`latest`），支持 `linux/amd64` 与 `linux/arm64`，`compose.yaml` 会一并拉取：
+
+| 镜像 | 作用 |
+| --- | --- |
+| [`ghcr.io/zexindai/llm-bridge-gateway`](https://github.com/zexindai/llm-bridge/pkgs/container/llm-bridge-gateway) | 面向客户端的 API 网关（Node.js 24），不保存任何上游密钥或 OAuth 令牌。 |
+| [`ghcr.io/zexindai/llm-bridge-auth`](https://github.com/zexindai/llm-bridge/pkgs/container/llm-bridge-auth) | 凭据服务（Go 静态二进制 + distroless，无 shell、无 TCP 端口），一次性的 `authorize` 与 `manager` 命令也使用该镜像。 |
+
+刻意拆分为两个镜像：即使对外暴露的 `gateway` 被攻破，上游凭据仍隔离在 `auth` 中，只能经由只读挂载的 `app.sock` Unix Socket 访问。两个镜像请始终使用相同版本。
+
 ## 快速开始
 
 需要 Docker Compose 2.30.0 或更新版本。预构建镜像、本地构建与 OAuth 配对细则见 [部署与运维](docs/zh-CN/operations.md)。

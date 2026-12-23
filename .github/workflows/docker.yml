@@ -119,6 +119,9 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.description=llm-bridge gateway: client-facing OpenAI-compatible LLM API gateway (Node.js 24). Holds no upstream credentials; pair with llm-bridge-auth.
+          annotations: |
+            index:org.opencontainers.image.description=llm-bridge gateway: client-facing OpenAI-compatible LLM API gateway (Node.js 24). Holds no upstream credentials; pair with llm-bridge-auth.
       - name: Build and publish auth image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -133,6 +136,9 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.description=llm-bridge auth: credential service for upstream API keys and OAuth (Go, distroless). Pair with llm-bridge-gateway.
+          annotations: |
+            index:org.opencontainers.image.description=llm-bridge auth: credential service for upstream API keys and OAuth (Go, distroless). Pair with llm-bridge-gateway.
 
   release:
     name: Create GitHub release
