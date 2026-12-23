@@ -5,6 +5,7 @@ import { codePointLength, extractGrounding, extractSearchQueries } from './groun
 import { FunctionCallAssembler } from './function-call-assembler.mjs';
 import { createStateSealer } from './state.mjs';
 import { selectParts } from './tools.mjs';
+import { clientCallFields, clientTools } from '../shared/client-tools.mjs';
 import { geminiUsage } from './usage.mjs';
 
 const CONTENT_FILTER_REASONS = new Set([
@@ -234,62 +235,12 @@ export class GeminiResponsesStream extends ResponseEvents {
       state.item.status = this.finishReason === 'MAX_TOKENS' || CONTENT_FILTER_REASONS.has(this.finishReason)
         ? 'incomplete' : 'completed';
       this.emit('response.output_item.done', { output_index: state.output_index, item: state.item });
-    } else if (tool.type === 'tool_search') {
+    } else if (Object.hasOwn(clientTools, tool.type)) {
       const incomplete = this.finishReason === 'MAX_TOKENS' || CONTENT_FILTER_REASONS.has(this.finishReason);
-      const state = this.add({
-        id: id('tsc'),
-        type: 'tool_search_call',
-        status: incomplete ? 'incomplete' : 'completed',
-        call_id: callId,
-        execution: 'client',
-        arguments: argsObj,
-      });
-      this.emit('response.output_item.done', { output_index: state.output_index, item: state.item });
-    } else if (tool.type === 'shell') {
-      const incomplete = this.finishReason === 'MAX_TOKENS' || CONTENT_FILTER_REASONS.has(this.finishReason);
-      let commands;
-      if (Array.isArray(argsObj.commands) && argsObj.commands.every(cmd => typeof cmd === 'string')) {
-        commands = argsObj.commands;
-      } else if (this.finishReason && this.finishReason !== 'STOP') {
-        commands = [];
-      } else {
-        throw new ResponsesError('Upstream returned invalid shell tool arguments.', null, 'upstream_protocol_error', 502);
-      }
-      const action = {
-        commands,
-        ...(Number.isSafeInteger(argsObj.timeout_ms) && argsObj.timeout_ms > 0 ? { timeout_ms: argsObj.timeout_ms } : {}),
-        ...(Number.isSafeInteger(argsObj.max_output_length) && argsObj.max_output_length > 0 ? { max_output_length: argsObj.max_output_length } : {}),
-      };
-      const state = this.add({
-        id: id('sh'),
-        type: 'shell_call',
-        status: incomplete ? 'incomplete' : 'completed',
-        call_id: callId,
-        action,
-      });
-      this.emit('response.output_item.done', { output_index: state.output_index, item: state.item });
-    } else if (tool.type === 'apply_patch') {
-      const incomplete = this.finishReason === 'MAX_TOKENS' || CONTENT_FILTER_REASONS.has(this.finishReason);
-      const validOp = ['create_file', 'update_file', 'delete_file'].includes(argsObj.type)
-        && typeof argsObj.path === 'string' && argsObj.path.length > 0
-        && (argsObj.type === 'delete_file' || typeof argsObj.diff === 'string');
-      if (!validOp && (!this.finishReason || this.finishReason === 'STOP')) {
-        throw new ResponsesError('Upstream returned invalid apply_patch tool arguments.', null, 'upstream_protocol_error', 502);
-      }
-      const operation = validOp
-        ? {
-            type: argsObj.type,
-            path: argsObj.path,
-            ...(argsObj.type !== 'delete_file' ? { diff: argsObj.diff } : {}),
-          }
-        : { type: 'update_file', path: typeof argsObj.path === 'string' ? argsObj.path : '', diff: '' };
-      const state = this.add({
-        id: id('ap'),
-        type: 'apply_patch_call',
-        status: incomplete ? 'incomplete' : 'completed',
-        call_id: callId,
-        operation,
-      });
+      const lenient = Boolean(this.finishReason) && this.finishReason !== 'STOP';
+      const { type, ...payload } = clientCallFields(tool.type, argsObj, lenient);
+      const prefix = { tool_search: 'tsc', shell: 'sh', apply_patch: 'ap' }[tool.type];
+      const state = this.add({ id: id(prefix), type, status: incomplete ? 'incomplete' : 'completed', call_id: callId, ...payload });
       this.emit('response.output_item.done', { output_index: state.output_index, item: state.item });
     } else {
       const argumentsText = JSON.stringify(argsObj);

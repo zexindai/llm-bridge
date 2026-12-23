@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { invalid, unsupported } from '../standard/errors.mjs';
+import { clientToolFunction, clientTools } from '../shared/client-tools.mjs';
 
 const serialInstruction = 'Make at most one function call in each response. Wait for its result before deciding what to call next.';
 const searchTypes = new Set(['web_search', 'web_search_preview', 'web_search_preview_2025_03_11']);
@@ -78,28 +79,10 @@ function declaration(tool, name) {
     fn.description = [tool.description, 'Return raw tool input as the input string.',
       tool.format && JSON.stringify(tool.format)].filter(Boolean).join('\n');
     fn.parametersJsonSchema = { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] };
-  } else if (tool.type === 'shell') {
-    fn.description = 'Run shell commands on the local machine and return their stdout, stderr, and exit outcome.';
-    fn.parametersJsonSchema = {
-      type: 'object',
-      properties: {
-        commands: { type: 'array', items: { type: 'string' } },
-        timeout_ms: { type: 'integer' },
-        max_output_length: { type: 'integer' },
-      },
-      required: ['commands'],
-    };
-  } else if (tool.type === 'apply_patch') {
-    fn.description = 'Create, update, or delete a file locally using a V4A diff.';
-    fn.parametersJsonSchema = {
-      type: 'object',
-      properties: {
-        type: { type: 'string', enum: ['create_file', 'update_file', 'delete_file'] },
-        path: { type: 'string' },
-        diff: { type: 'string' },
-      },
-      required: ['type', 'path'],
-    };
+  } else if (Object.hasOwn(clientTools, tool.type)) {
+    const shared = clientToolFunction(tool);
+    if (shared.description) fn.description = shared.description;
+    if (shared.parameters) fn.parametersJsonSchema = shared.parameters;
   } else if (tool.parameters != null) {
     fn.parametersJsonSchema = tool.parameters;
   }

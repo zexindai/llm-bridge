@@ -4,6 +4,7 @@ import { developerParts, functionResponsePart, pushTurn, responsesContentParts }
 import { SKIP_THOUGHT_SIGNATURE, openTurnState, unwrapLegacyCallId } from './state.mjs';
 import { geminiThinking } from './thinking.mjs';
 import { geminiTools } from './tools.mjs';
+import { clientCallArguments, clientCallTypes, clientOutputResult, clientOutputTypes } from '../shared/client-tools.mjs';
 
 const CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'tool_search_call', 'shell_call', 'apply_patch_call']);
 const SERVER_TOOL_TYPES = new Set(['web_search_call', 'code_interpreter_call']);
@@ -30,9 +31,7 @@ function pureTextOf(content) {
 
 function parseCallArgs(item, path) {
   if (item.type === 'custom_tool_call') return { input: item.input };
-  if (item.type === 'tool_search_call') return item.arguments;
-  if (item.type === 'shell_call') return item.action;
-  if (item.type === 'apply_patch_call') return item.operation;
+  if (clientCallTypes.has(item.type)) return clientCallArguments(item);
   let parsed;
   try { parsed = JSON.parse(item.arguments); }
   catch { invalid(path + '.arguments', 'Expected a JSON object string.'); }
@@ -51,13 +50,9 @@ function restoreModelTurn(turnEntries, { contents, toolPlan, callMeta, usedWireI
       };
     }
     if (CALL_TYPES.has(type)) {
-      const wireName = type === 'tool_search_call'
-        ? toolPlan.wireName('tool_search')
-        : type === 'shell_call'
-          ? toolPlan.wireName('shell')
-          : type === 'apply_patch_call'
-            ? toolPlan.wireName('apply_patch')
-            : toolPlan.wireName(entry.item.name, entry.item.namespace);
+      const wireName = clientCallTypes.has(type)
+        ? toolPlan.wireName(clientCallTypes.get(type))
+        : toolPlan.wireName(entry.item.name, entry.item.namespace);
       return { ...entry, type, wireName };
     }
     return { ...entry, type };
@@ -234,37 +229,14 @@ export function responsesToGemini(effective, { canonicalModel, protocol, clientK
         name: meta.wireName,
         path: path + '.output',
       })]);
-    } else if (type === 'tool_search_output') {
+    } else if (clientOutputTypes.has(type)) {
       const meta = callMeta.get(item.call_id);
       if (!meta) invalid(path + '.call_id', 'Expected a matching unanswered tool call.');
       pushTurn(contents, 'user', [{
         functionResponse: {
           ...(meta.wireId !== undefined ? { id: meta.wireId } : {}),
           name: meta.wireName,
-          response: { tools: item.tools },
-        },
-      }]);
-    } else if (type === 'shell_call_output') {
-      const meta = callMeta.get(item.call_id);
-      if (!meta) invalid(path + '.call_id', 'Expected a matching unanswered tool call.');
-      pushTurn(contents, 'user', [{
-        functionResponse: {
-          ...(meta.wireId !== undefined ? { id: meta.wireId } : {}),
-          name: meta.wireName,
-          response: { output: item.output },
-        },
-      }]);
-    } else if (type === 'apply_patch_call_output') {
-      const meta = callMeta.get(item.call_id);
-      if (!meta) invalid(path + '.call_id', 'Expected a matching unanswered tool call.');
-      pushTurn(contents, 'user', [{
-        functionResponse: {
-          ...(meta.wireId !== undefined ? { id: meta.wireId } : {}),
-          name: meta.wireName,
-          response: {
-            status: item.status,
-            ...(item.output != null ? { output: item.output } : {}),
-          },
+          response: clientOutputResult(item),
         },
       }]);
     }

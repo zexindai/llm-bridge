@@ -2,6 +2,7 @@ import { citations, searchEvidence, webSearchItem } from './search.mjs';
 import { ResponsesError } from '../standard/errors.mjs';
 import { ResponseEvents, id, responseEnvelope } from '../standard/responses-events.mjs';
 import { object } from '../utils.mjs';
+import { clientCallFields, clientCallTypes, clientTools } from '../shared/client-tools.mjs';
 
 const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
@@ -40,12 +41,24 @@ const callKind = call => call?.type === 'custom' || (call?.type == null && objec
 const callBody = call => call[callKind(call)];
 const callText = call => callKind(call) === 'custom' ? callBody(call)?.input : callBody(call)?.arguments;
 
+const clientPrefixes = { tool_search: 'tsc', shell: 'sh', apply_patch: 'ap' };
+
+// A function call to a client-executed standard tool becomes its standard call item (DESIGN §7).
+function clientCallItem(call, kind, incomplete) {
+  let args;
+  try { args = JSON.parse(call.function.arguments); } catch { /* handled by clientCallFields */ }
+  return { id: id(clientPrefixes[kind]), status: incomplete ? 'incomplete' : 'completed', call_id: call.id,
+    ...clientCallFields(kind, args, incomplete) };
+}
+
 function callItem(call, incomplete = false, toolNames = new Map()) {
   const custom = callKind(call) === 'custom';
   const name = callBody(call)?.name;
   if (typeof call?.id !== 'string' || !call.id || typeof name !== 'string' || !name || typeof callText(call) !== 'string') {
     throw new ResponsesError('Upstream returned an invalid tool call.', null, 'upstream_protocol_error', 502);
   }
+  const kind = !custom ? toolNames.get(name)?.kind : undefined;
+  if (kind) return clientCallItem(call, kind, incomplete);
   return { id: id(custom ? 'ctc' : 'fc'), type: custom ? 'custom_tool_call' : 'function_call', status: incomplete ? 'incomplete' : 'completed',
     call_id: call.id, ...(toolNames.get(name) ?? { name }), ...(custom ? { input: callText(call) } : { arguments: callText(call) }) };
 }
@@ -153,12 +166,17 @@ export class ResponsesStream extends ResponseEvents {
       if (call.id) state.call.id = call.id;
       if (call[kind]?.name) body.name += call[kind].name;
       if (typeof call[kind]?.[textField] === 'string') body[textField] += call[kind][textField];
-      if (!state.item && state.call.id && body.name) {
+      const clientKind = kind === 'function' ? this.toolNames.get(body.name)?.kind : undefined;
+      if (!state.item && state.call.id && body.name && clientKind) {
+        // Arguments are needed to build the item; reserve its position now and fill it at finish.
+        state.client = clientKind;
+        Object.assign(state, this.add({ id: id(clientPrefixes[clientKind]), type: clientTools[clientKind].call, status: 'in_progress', call_id: state.call.id }));
+      } else if (!state.item && state.call.id && body.name) {
         const custom = kind === 'custom';
         Object.assign(state, this.add({ id: id(custom ? 'ctc' : 'fc'), type: custom ? 'custom_tool_call' : 'function_call', status: 'in_progress',
           call_id: state.call.id, ...(this.toolNames.get(body.name) ?? { name: body.name }), [textField]: '' }));
       }
-      if (state.item) {
+      if (state.item && !state.client) {
         const text = body[textField].slice(state.emitted);
         state.item[textField] += text;
         state.emitted = body[textField].length;
@@ -177,14 +195,20 @@ export class ResponsesStream extends ResponseEvents {
     // Validate every tool before emitting any successful completion events.
     const incomplete = ['length', 'content_filter'].includes(this.finishReason);
     for (const state of this.calls.values()) {
-      callItem(state.call, incomplete, this.toolNames);
+      const item = callItem(state.call, incomplete, this.toolNames);
       if (!state.item) throw new ResponsesError('Upstream returned an incomplete tool call.', null, 'upstream_protocol_error', 502);
+      if (state.client) {
+        const { id: _id, status: _status, ...fields } = item;
+        Object.assign(state.item, fields);
+      }
     }
     for (const [output_index, item] of this.response.output.entries()) {
       if (item.type === 'function_call' || item.type === 'custom_tool_call') {
         const custom = item.type === 'custom_tool_call';
         this.emit(custom ? 'response.custom_tool_call_input.done' : 'response.function_call_arguments.done',
           { item_id: item.id, output_index, [custom ? 'input' : 'arguments']: item[custom ? 'input' : 'arguments'] });
+        item.status = incomplete ? 'incomplete' : 'completed';
+      } else if (clientCallTypes.has(item.type)) {
         item.status = incomplete ? 'incomplete' : 'completed';
       } else if (item.type === 'web_search_call') {
         item.status = incomplete ? 'incomplete' : 'completed';

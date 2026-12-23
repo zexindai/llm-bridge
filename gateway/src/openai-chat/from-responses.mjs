@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { validateSearchOptions } from './search.mjs';
 import { ResponsesError } from '../standard/errors.mjs';
 import { unwrapProviderCallId } from '../shared/provider-state.mjs';
+import { clientCallArguments, clientCallTypes, clientOutputResult, clientOutputTypes, clientToolFunction, clientTools } from '../shared/client-tools.mjs';
 import { object } from '../utils.mjs';
 
 // Stable, bounded OpenAI Chat function names for Responses namespace tools.
@@ -46,11 +47,8 @@ function appendContent(message, value) {
 
 const unsupported = (message, param) => { throw new ResponsesError(message, param, 'unsupported_parameter'); };
 const webSearchTypes = ['web_search', 'web_search_preview', 'web_search_preview_2025_03_11'];
-// Standard Responses features with no OpenAI Chat equivalent on a MaaS upstream.
-const unmappableTools = new Set(['code_interpreter', 'tool_search', 'shell', 'apply_patch']);
-const unmappableItems = new Set([
-  'tool_search_call', 'tool_search_output', 'shell_call', 'shell_call_output', 'apply_patch_call', 'apply_patch_call_output',
-]);
+// Upstream-executed tools with no OpenAI Chat equivalent on a MaaS upstream.
+const unmappableTools = new Set(['code_interpreter']);
 // Upstream-executed history (reasoning, hosted tool calls) has no Chat form; the following messages carry the result.
 const ignoredItems = new Set(['reasoning', 'web_search_call', 'code_interpreter_call']);
 
@@ -89,8 +87,20 @@ export function toChatRequest(body) {
       if (item.role !== 'assistant') messages.push(message);
     } else if (ignoredItems.has(type)) {
       continue;
-    } else if (unmappableItems.has(type)) {
-      unsupported('This item type has no equivalent on this model\'s upstream.', `${path}.type`);
+    } else if (clientCallTypes.has(type)) {
+      // Client-executed standard tools travel as Chat function calls with fixed names (DESIGN §7).
+      const callId = string(item.call_id, `${path}.call_id`);
+      requireValue(callId.length > 0 && !callIds.has(callId), 'Tool call IDs must be nonempty and unique.', `${path}.call_id`);
+      const call = { id: unwrapProviderCallId(callId), type: 'function',
+        function: { name: clientCallTypes.get(type), arguments: JSON.stringify(clientCallArguments(item)) } };
+      (assistant().tool_calls ??= []).push(call);
+      callIds.add(callId);
+      pending.set(callId, { type, upstreamId: call.id });
+    } else if (clientOutputTypes.has(type)) {
+      const callId = string(item.call_id, `${path}.call_id`);
+      requireValue(pending.get(callId)?.type === clientTools[clientOutputTypes.get(type)].call, 'Tool output requires a matching, unanswered call_id.', `${path}.call_id`);
+      messages.push({ role: 'tool', tool_call_id: pending.get(callId).upstreamId, content: JSON.stringify(clientOutputResult(item)) });
+      pending.delete(callId);
     } else if (type === 'function_call' || type === 'custom_tool_call') {
       const callId = string(item.call_id, `${path}.call_id`);
       requireValue(callId.length > 0 && !callIds.has(callId), 'Tool call IDs must be nonempty and unique.', `${path}.call_id`);
@@ -105,15 +115,6 @@ export function toChatRequest(body) {
       callIds.add(callId);
       pending.set(callId, { type, upstreamId: call.id });
     } else if (type === 'function_call_output' || type === 'custom_tool_call_output') {
-      if (type === 'function_call_output' && item.call_id == null && item.name != null) {
-        const name = string(item.name, `${path}.name`);
-        requireValue(/^[a-zA-Z0-9_-]{1,64}$/.test(name), 'Invalid context tool name.', `${path}.name`);
-        if (item.namespace != null) requireValue(typeof item.namespace === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(item.namespace), 'Invalid tool namespace.', `${path}.namespace`);
-        const label = item.namespace ? `${item.namespace}.${name}` : name;
-        messages.push({ role: 'user', content: [{ type: 'text', text: `Tool context (${label}):\n` },
-          ...parts(content(item.output, `${path}.output`))] });
-        continue;
-      }
       const callId = string(item.call_id, `${path}.call_id`);
       requireValue(pending.get(callId)?.type === type.replace('_output', ''), 'Tool output requires a matching, unanswered call_id.', `${path}.call_id`);
       messages.push({ role: 'tool', tool_call_id: pending.get(callId).upstreamId, content: content(item.output, `${path}.output`) });
@@ -147,6 +148,14 @@ export function toChatRequest(body) {
         continue;
       }
       if (unmappableTools.has(tool.type)) unsupported('This tool type has no equivalent on this model\'s upstream.', `${path}.type`);
+      if (Object.hasOwn(clientTools, tool.type)) {
+        const { name, description, parameters } = clientToolFunction(tool);
+        requireValue(!names.has(name), 'Tool names must be valid and unique.', `${path}.type`);
+        names.add(name);
+        toolNames.set(name, { kind: tool.type });
+        tools.push({ type: 'function', function: { name, ...(description ? { description } : {}), ...(parameters ? { parameters } : {}) } });
+        continue;
+      }
       if (!['function', 'custom'].includes(tool.type)) unsupported('Unsupported tool type.', `${path}.type`);
       const originalName = string(tool.name, `${path}.name`);
       const name = functionName(originalName, namespace);
@@ -206,14 +215,21 @@ export function toChatRequest(body) {
     } else {
       if (object(choice) && webSearchTypes.includes(choice.type)) {
         unsupported('The upstream cannot be required to use a built-in tool.', 'tool_choice');
+      } else if (object(choice) && Object.hasOwn(clientTools, choice.type)) {
+        requireValue(names.has(choice.type), 'tool_choice must name a supported tool.', 'tool_choice');
+        chat.tool_choice = { type: 'function', function: { name: choice.type } };
       } else if (allowed) {
         // Chat allowed_tools can only list function and custom tools.
         const selectors = allowed.filter(selector => !webSearchTypes.includes(selector.type));
-        if (selectors.some(selector => !['function', 'custom'].includes(selector.type))) {
-          unsupported('Only function and custom tools can be listed on this upstream.', 'tool_choice.tools');
+        if (selectors.some(selector => !['function', 'custom'].includes(selector.type) && !Object.hasOwn(clientTools, selector.type))) {
+          unsupported('Only client-executed tools can be listed on this upstream.', 'tool_choice.tools');
         }
         if (choice.mode === 'required' && !selectors.length) unsupported('The upstream cannot be required to use a built-in tool.', 'tool_choice');
         const listed = selectors.map(selector => {
+          if (Object.hasOwn(clientTools, selector.type)) {
+            requireValue(names.has(selector.type), 'tool_choice must name a declared tool.', 'tool_choice.tools');
+            return { type: 'function', function: { name: selector.type } };
+          }
           const name = functionName(selector.name, selector.namespace);
           requireValue(names.has(name) && (selector.type === 'custom') === customTools.has(name), 'tool_choice must name a declared tool.', 'tool_choice.tools');
           return { type: selector.type, [selector.type]: { name } };

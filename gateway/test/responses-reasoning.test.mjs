@@ -42,15 +42,8 @@ test('MaaS Responses translation reads only standard fields and rejects what Cha
   for (const field of ['client_metadata', 'extra_body', 'reasoning_effort']) reject({ input: 'hi', [field]: {} }, 'unknown_parameter', field);
   reject({ input: 'hi', store: true }, 'unsupported_parameter', 'store');
 
-  // Standard tools and items with no Chat equivalent are rejected, not dropped.
-  for (const tool of [{ type: 'shell', environment: { type: 'local' } }, { type: 'apply_patch' }, { type: 'code_interpreter', container: { type: 'auto' } }, { type: 'tool_search', execution: 'client' }]) {
-    reject({ input: 'hi', tools: [tool] }, 'unsupported_parameter', 'tools[0].type');
-  }
-  reject({ input: [
-    { role: 'user', content: 'hi' },
-    { type: 'shell_call', call_id: 's1', action: { commands: ['ls'] } },
-    { type: 'shell_call_output', call_id: 's1', output: [{ stdout: '', stderr: '', outcome: { type: 'exit', exit_code: 0 } }] },
-  ] }, 'unsupported_parameter', 'input[1].type');
+  // Upstream-executed tools with no Chat equivalent are rejected, not dropped.
+  reject({ input: 'hi', tools: [{ type: 'code_interpreter', container: { type: 'auto' } }] }, 'unsupported_parameter', 'tools[0].type');
 
   // A built-in tool cannot be forced or call-limited on this upstream.
   reject({ input: 'hi', tools: [{ type: 'web_search' }], tool_choice: 'required' }, 'unsupported_parameter', 'tool_choice');
@@ -173,4 +166,76 @@ test('MaaS custom tools map one-to-one to standard Chat custom tools, in both di
   assert.equal(events.find(e => e.type === 'response.custom_tool_call_input.done').input, 'abc');
   const { id: _id, ...item } = stream.response.output[0];
   assert.deepEqual(item, { type: 'custom_tool_call', status: 'completed', call_id: 'call_2', name: 'edit', input: 'abc' });
+});
+
+test('MaaS maps client-executed tool_search, shell and apply_patch to Chat functions and back', () => {
+  const translate = body => toChatRequest(validateResponses({ model: DEEPSEEK, ...body }));
+  const toolSearch = { type: 'tool_search', execution: 'client', description: 'Find tools.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } };
+  const tools = [toolSearch, { type: 'shell', environment: { type: 'local' } }, { type: 'apply_patch' }];
+  const { chat, toolNames } = translate({
+    tools,
+    tool_choice: { type: 'shell' },
+    input: [
+      { role: 'user', content: 'go' },
+      { type: 'tool_search_call', call_id: 't1', execution: 'client', arguments: { query: 'calendar' } },
+      { type: 'tool_search_output', call_id: 't1', execution: 'client', tools: [{ type: 'function', name: 'cal', parameters: { type: 'object' } }] },
+      { type: 'shell_call', call_id: 's1', action: { commands: ['ls'], timeout_ms: 1000 } },
+      { type: 'shell_call_output', call_id: 's1', output: [{ stdout: 'a', stderr: '', outcome: { type: 'exit', exit_code: 0 } }] },
+      { type: 'apply_patch_call', call_id: 'p1', operation: { type: 'create_file', path: 'a.txt', diff: '+hi' } },
+      { type: 'apply_patch_call_output', call_id: 'p1', status: 'completed' },
+    ],
+  });
+  assert.deepEqual(chat.tools.map(t => [t.type, t.function.name]), [['function', 'tool_search'], ['function', 'shell'], ['function', 'apply_patch']]);
+  assert.deepEqual(chat.tools[0].function.parameters, toolSearch.parameters);
+  assert.deepEqual(chat.tools[1].function.parameters.required, ['commands']);
+  assert.deepEqual(chat.tool_choice, { type: 'function', function: { name: 'shell' } });
+  assert.deepEqual(chat.messages.slice(1).map(m => m.role === 'tool' ? ['tool', m.tool_call_id, JSON.parse(m.content)] : ['call', m.tool_calls[0].function.name, JSON.parse(m.tool_calls[0].function.arguments)]), [
+    ['call', 'tool_search', { query: 'calendar' }],
+    ['tool', 't1', { tools: [{ type: 'function', name: 'cal', parameters: { type: 'object' } }] }],
+    ['call', 'shell', { commands: ['ls'], timeout_ms: 1000 }],
+    ['tool', 's1', { output: [{ stdout: 'a', stderr: '', outcome: { type: 'exit', exit_code: 0 } }] }],
+    ['call', 'apply_patch', { type: 'create_file', path: 'a.txt', diff: '+hi' }],
+    ['tool', 'p1', { status: 'completed' }],
+  ]);
+  // A function of the same name as a client tool is ambiguous.
+  assert.throws(() => translate({ input: 'hi', tools: [{ type: 'function', name: 'shell' }, { type: 'shell', environment: { type: 'local' } }] }),
+    { status: 400, code: 'invalid_request' });
+
+  // Upstream function calls come back as standard client tool call items.
+  const body = { model: DEEPSEEK, input: 'go' };
+  const fcall = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const json = fromChatResponse({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [
+    fcall('c1', 'tool_search', { query: 'calendar' }),
+    fcall('c2', 'shell', { commands: ['echo hi'], timeout_ms: 500 }),
+    fcall('c3', 'apply_patch', { type: 'update_file', path: 'a.txt', diff: '-a\n+b' }),
+  ] } }] }, body, toolNames);
+  assert.deepEqual(json.output.map(({ id: _id, ...item }) => item), [
+    { type: 'tool_search_call', status: 'completed', call_id: 'c1', execution: 'client', arguments: { query: 'calendar' } },
+    { type: 'shell_call', status: 'completed', call_id: 'c2', action: { commands: ['echo hi'], timeout_ms: 500 } },
+    { type: 'apply_patch_call', status: 'completed', call_id: 'c3', operation: { type: 'update_file', path: 'a.txt', diff: '-a\n+b' } },
+  ]);
+  assert.match(json.output[1].id, /^sh_/);
+  // Invalid arguments are a protocol error unless the upstream was cut off.
+  const bad = finish => fromChatResponse({ choices: [{ index: 0, finish_reason: finish, message: { role: 'assistant', content: null,
+    tool_calls: [{ id: 'c9', type: 'function', function: { name: 'shell', arguments: '{"commands":' } }] } }] }, body, toolNames);
+  assert.throws(() => bad('tool_calls'), { status: 502, code: 'upstream_protocol_error' });
+  assert.deepEqual(bad('length').output[0].action, { commands: [] });
+
+  // Streamed: position reserved at first sight, payload filled at finish, ordered with other calls.
+  const stream = new ResponsesStream(body, toolNames);
+  for (const delta of [
+    { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'shell', arguments: '{"comm' } }] },
+    { tool_calls: [{ index: 1, id: 'c2', type: 'function', function: { name: 'other', arguments: '{}' } }] },
+    { tool_calls: [{ index: 0, function: { arguments: 'ands":["ls"]}' } }] },
+  ]) stream.push({ choices: [{ index: 0, delta }] });
+  stream.push({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
+  stream.finish();
+  const events = stream.drain();
+  assert.deepEqual(stream.response.output.map(i => i.type), ['shell_call', 'function_call']);
+  const { id: _sid, ...shell } = stream.response.output[0];
+  assert.deepEqual(shell, { type: 'shell_call', status: 'completed', call_id: 'c1', action: { commands: ['ls'] } });
+  assert.ok(!events.some(e => e.type === 'response.function_call_arguments.delta' && e.output_index === 0));
+  assert.deepEqual(events.filter(e => e.type === 'response.output_item.done').map(e => e.item.type), ['shell_call', 'function_call']);
+  assert.deepEqual(events.find(e => e.type === 'response.output_item.done').item.action, { commands: ['ls'] });
 });
