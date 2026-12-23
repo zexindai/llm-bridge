@@ -81,6 +81,10 @@ func (d *googleAIPlatformDriver) resolveTarget(upstreamPath string) (*url.URL, b
 		fixedPath := fmt.Sprintf("/v1/projects/%s/locations/global/endpoints/openapi/chat/completions", d.upstream.ProjectID)
 		return buildTargetURL(d.chatOrigin, fixedPath), true
 	}
+	if strings.HasPrefix(upstreamPath, "/models/") {
+		prefix := fmt.Sprintf("/v1/projects/%s/locations/global/publishers/google", d.upstream.ProjectID)
+		return googleGenerationURL(d.chatOrigin, prefix, upstreamPath)
+	}
 	const embedPrefix = "/embeddings/models/"
 	const embedSuffix = ":predict"
 	if strings.HasPrefix(upstreamPath, embedPrefix) && strings.HasSuffix(upstreamPath, embedSuffix) {

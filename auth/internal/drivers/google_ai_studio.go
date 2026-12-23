@@ -2,10 +2,8 @@ package drivers
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"llm-bridge/auth/internal/config"
 	"llm-bridge/auth/internal/egress"
@@ -74,23 +72,17 @@ func (d *googleAIStudioDriver) resolveTarget(upstreamPath string) (egress.Target
 		}, true
 	}
 
-	const modelPrefix = "/models/"
-	if !strings.HasPrefix(upstreamPath, modelPrefix) {
-		return egress.Target{}, false
-	}
-	rest := strings.TrimPrefix(upstreamPath, modelPrefix)
-	for _, action := range []string{":generateContent", ":countTokens", ":embedContent"} {
-		if strings.HasSuffix(rest, action) {
-			model := strings.TrimSuffix(rest, action)
-			if !isValidModelSegment(model) {
-				return egress.Target{}, false
-			}
-			return egress.Target{
-				URL:          buildTargetURL(d.origin, fmt.Sprintf("/v1beta/models/%s%s", model, action)),
-				InjectHeader: "x-goog-api-key",
-				InjectValue:  d.upstream.Secret,
-			}, true
+	target, ok := googleGenerationURL(d.origin, "/v1beta", upstreamPath)
+	if !ok {
+		model, action, valid := googleModelAction(upstreamPath)
+		if !valid || (action != "countTokens" && action != "embedContent") {
+			return egress.Target{}, false
 		}
+		target = buildTargetURL(d.origin, "/v1beta/models/"+model+":"+action)
 	}
-	return egress.Target{}, false
+	return egress.Target{
+		URL:          target,
+		InjectHeader: "x-goog-api-key",
+		InjectValue:  d.upstream.Secret,
+	}, true
 }

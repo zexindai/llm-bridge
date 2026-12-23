@@ -63,21 +63,21 @@ func TestGoogleAIPlatformAndAIStudioRoutingAndCredentials(t *testing.T) {
 	var gotAIPlatformChat, gotAIPlatformEmbed, gotAIStudio []captured
 
 	aiPlatformChatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAIPlatformChat = append(gotAIPlatformChat, captured{path: r.URL.Path, header: r.Header.Clone()})
+		gotAIPlatformChat = append(gotAIPlatformChat, captured{path: r.URL.RequestURI(), header: r.Header.Clone()})
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"ok":"ai-platform-chat"}`)
 	}))
 	defer aiPlatformChatSrv.Close()
 
 	aiPlatformEmbedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAIPlatformEmbed = append(gotAIPlatformEmbed, captured{path: r.URL.Path, header: r.Header.Clone()})
+		gotAIPlatformEmbed = append(gotAIPlatformEmbed, captured{path: r.URL.RequestURI(), header: r.Header.Clone()})
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"ok":"ai-platform-embed"}`)
 	}))
 	defer aiPlatformEmbedSrv.Close()
 
 	aiStudioSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAIStudio = append(gotAIStudio, captured{path: r.URL.Path, header: r.Header.Clone()})
+		gotAIStudio = append(gotAIStudio, captured{path: r.URL.RequestURI(), header: r.Header.Clone()})
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"ok":"ai-studio"}`)
 	}))
@@ -128,10 +128,29 @@ func TestGoogleAIPlatformAndAIStudioRoutingAndCredentials(t *testing.T) {
 		t.Fatalf("unexpected ai-platform embed request: %+v", gotAIPlatformEmbed)
 	}
 
+	for i, action := range []string{"generateContent", "streamGenerateContent"} {
+		path := "/models/gemini-4-neon:" + action
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/egress/gcp-ai-platform-1"+path, strings.NewReader(`{}`))
+		aiPlatformDrv.ServeEgress(rec, req, path)
+		if rec.Code != http.StatusOK || len(gotAIPlatformChat) != i+2 {
+			t.Fatalf("unexpected generation response for %s: %d", path, rec.Code)
+		}
+		want := "/v1/projects/proj-abc/locations/global/publishers/google" + path
+		if action == "streamGenerateContent" {
+			want += "?alt=sse"
+		}
+		got := gotAIPlatformChat[i+1]
+		if got.path != want || got.header.Get("x-goog-api-key") != "ai-platform-secret-123" || got.header.Get("Authorization") != "" {
+			t.Fatalf("unexpected generation request: %+v", got)
+		}
+	}
+
 	// AI Studio allowed paths & differing auth header styles.
 	for _, path := range []string{
 		"/openai/chat/completions",
 		"/models/gemini-4-hydrogen:generateContent",
+		"/models/gemini-4-hydrogen:streamGenerateContent",
 		"/models/gemini-embedding-2:countTokens",
 		"/models/gemini-embedding-2:embedContent",
 	} {
@@ -142,8 +161,8 @@ func TestGoogleAIPlatformAndAIStudioRoutingAndCredentials(t *testing.T) {
 			t.Fatalf("ai-studio %s returned %d: %s", path, rec.Code, rec.Body.String())
 		}
 	}
-	if len(gotAIStudio) != 4 {
-		t.Fatalf("expected 4 ai-studio calls, got %d", len(gotAIStudio))
+	if len(gotAIStudio) != 5 {
+		t.Fatalf("expected 5 ai-studio calls, got %d", len(gotAIStudio))
 	}
 	if gotAIStudio[0].path != "/v1beta/openai/chat/completions" ||
 		gotAIStudio[0].header.Get("Authorization") != "Bearer ai-studio-secret-456" ||
@@ -152,6 +171,7 @@ func TestGoogleAIPlatformAndAIStudioRoutingAndCredentials(t *testing.T) {
 	}
 	for i, wantPath := range []string{
 		"/v1beta/models/gemini-4-hydrogen:generateContent",
+		"/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
 		"/v1beta/models/gemini-embedding-2:countTokens",
 		"/v1beta/models/gemini-embedding-2:embedContent",
 	} {
@@ -166,7 +186,12 @@ func TestGoogleAIPlatformAndAIStudioRoutingAndCredentials(t *testing.T) {
 		drv  Driver
 		path string
 	}{
-		{aiPlatformDrv, "/models/gemini-4-neon:generateContent"},
+		{aiPlatformDrv, "/models/gemini-4-neon:countTokens"},
+		{aiPlatformDrv, "/models/gemini-4-neon:generateContent?alt=sse"},
+		{aiPlatformDrv, "/models/sub/model:streamGenerateContent"},
+		{aiPlatformDrv, "/models/a..b:generateContent"},
+		{aiStudioDrv, "/models/m:streamGenerateContent?alt=json"},
+		{aiStudioDrv, "/models/a:b:streamGenerateContent"},
 		{aiPlatformDrv, "/embeddings/models/a..b:predict"},
 		{aiPlatformDrv, "/embeddings/models/foo/bar:predict"},
 		{aiStudioDrv, "/chat/completions"},
