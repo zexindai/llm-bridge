@@ -7,6 +7,17 @@ import { searchHooks } from './search.mjs';
 
 // AI Platform MaaS models verified to reject standard Chat custom tools (DESIGN §15 item 11).
 // Codex sends apply_patch as a freeform custom tool, so emulate it with a function there.
+// Codex front ends identify themselves (verified 2026-12-24, Codex 0.180): originator
+// "codex_exec" (exec), "codex_cli_rs" / "codex-tui" (TUI); the user-agent starts with the
+// same name followed by "/<version>".
+const CODEX_NAME = /^codex(?:[_-][A-Za-z0-9_-]*)?$/;
+function detect(req) {
+  const originator = req.headers.originator;
+  if (typeof originator === 'string') return CODEX_NAME.test(originator.trim());
+  const product = String(req.headers['user-agent'] ?? '').split('/')[0].trim();
+  return CODEX_NAME.test(product);
+}
+
 const rejectsCustomTools = routeMatch => routeMatch.upstream.protocol === 'ai-platform'
   && routeMatch.canonicalModel.startsWith('zai-org/');
 
@@ -29,6 +40,7 @@ function responses() {
 
 export const codexLayer = Object.freeze({
   name: 'codex',
+  detect,
   responses,
   routes: {
     [catalogPath]: {

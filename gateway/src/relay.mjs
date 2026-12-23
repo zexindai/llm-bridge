@@ -5,7 +5,7 @@ import { relayEmbeddings } from './embeddings.mjs';
 import { createPolicy } from './policy.mjs';
 import { error } from './standard/errors.mjs';
 import { relayChat, requestHeaders } from './chat-relay.mjs';
-import { clientHasLayer, compatRoutes, responsesHooks } from './compat/index.mjs';
+import { activeLayers, compatRoutes, layerActive, responsesHooks } from './compat/index.mjs';
 import { relayResponses } from './responses-relay.mjs';
 import { normalizeUsage, usagePeriod } from './usage.mjs';
 import { json, redact } from './utils.mjs';
@@ -50,6 +50,7 @@ export function createBridgeServer(config, {
     let faultParam;
     let model;
     let searchModel;
+    let compatLayers;
     let fallback;
     let client;
     let actualUpstream = null;
@@ -92,6 +93,7 @@ export function createBridgeServer(config, {
         ...(upstreamRequestId ? { upstream_request_id: upstreamRequestId } : {}),
         ...(fallback ? { fallback_from: fallback.from, fallback_to: fallback.to, fallback_status: fallback.status, fallback_action: fallback.action } : {}),
         ...(searchModel ? { search_model: searchModel } : {}),
+        ...(compatLayers?.length ? { compat: compatLayers } : {}),
         duration_ms: Math.round(performance.now() - start),
         timings_ms: { ...timings },
         ...(fault ? { fault } : {}),
@@ -169,7 +171,8 @@ export function createBridgeServer(config, {
     }
 
     const compatRoute = compatRoutes.get(path);
-    if (compatRoute && !clientHasLayer(client, compatRoute.layer)) return reject(404, 'not_found');
+    if (compatRoute && !layerActive(client, req, compatRoute.layer)) return reject(404, 'not_found');
+    if (path === '/v1/responses' || compatRoute) compatLayers = activeLayers(client, req);
     if (compatRoute?.method === 'GET') {
       return compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId });
     }
@@ -242,7 +245,7 @@ export function createBridgeServer(config, {
       if (compatRoute) {
         void compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId, relayResponses, responsesOptions });
       } else {
-        void relayResponses(req, res, config, { ...responsesOptions, hooks: responsesHooks(client) });
+        void relayResponses(req, res, config, { ...responsesOptions, hooks: responsesHooks(client, req) });
       }
       return;
     }

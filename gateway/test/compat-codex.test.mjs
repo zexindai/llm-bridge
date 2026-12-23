@@ -14,6 +14,7 @@ const GLM = 'zai-org/glm-5.2-maas';
 const DEEPSEEK = 'deepseek-ai/deepseek-v4.1-flash-1017-maas';
 const CODEX_KEY = 'client-key-codex-compat-1234567890ab';
 const PLAIN_KEY = 'client-key-plain-compat-1234567890ab';
+const OFF_KEY = 'client-key-off-compat-12345678901234';
 
 const UPSTREAMS = {
   version: 1,
@@ -29,11 +30,12 @@ const ROUTES = {
   version: 1,
   clients: {
     codex: { key_env: 'CODEX_KEY', label: 'codex', allow_personal: false, search_model: HYDROGEN, compat: ['codex'], routes },
-    plain: { key_env: 'PLAIN_KEY', label: 'plain', allow_personal: false, routes },
+    plain: { key_env: 'PLAIN_KEY', label: 'plain', allow_personal: false, search_model: HYDROGEN, routes },
+    off: { key_env: 'OFF_KEY', label: 'off', allow_personal: false, compat: [], routes },
   },
 };
 const CATALOG = { models: [{ slug: HYDROGEN }, { slug: GLM }] };
-const ENV = { CODEX_KEY, PLAIN_KEY };
+const ENV = { CODEX_KEY, PLAIN_KEY, OFF_KEY };
 
 const PATCH = '*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch';
 const patchTool = { type: 'custom', name: 'apply_patch', description: 'Apply a patch.', format: { type: 'grammar', syntax: 'lark', definition: 'start: "x"' } };
@@ -77,7 +79,8 @@ async function startFixture(t) {
   await once(auth, 'listening');
   const usageStore = new UsageStore(':memory:');
   const cfg = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes: ROUTES, codexModels: CATALOG });
-  const gw = createBridgeServer(cfg, { log: () => {}, usageStore });
+  const logs = [];
+  const gw = createBridgeServer(cfg, { log: entry => logs.push(entry), usageStore });
   gw.listen(0, '127.0.0.1');
   await once(gw, 'listening');
   t.after(async () => {
@@ -86,11 +89,11 @@ async function startFixture(t) {
     await new Promise(r => { auth.close(r); auth.closeAllConnections(); });
     rmSync(dir, { recursive: true, force: true });
   });
-  const request = (key, path, body, method = 'POST') => fetch(`http://127.0.0.1:${gw.address().port}${path}`, {
-    method, headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+  const request = (key, path, body, method = 'POST', headers = {}) => fetch(`http://127.0.0.1:${gw.address().port}${path}`, {
+    method, headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  return { calls, request };
+  return { calls, request, logs };
 }
 
 test('compat config accepts known distinct layers only', () => {
@@ -99,6 +102,8 @@ test('compat config accepts known distinct layers only', () => {
     routes: { version: 1, clients: { plain: { ...ROUTES.clients.plain, compat } } },
   });
   assert.deepEqual(load(['codex']).clientsById.get('plain').compat, ['codex']);
+  assert.deepEqual(load([]).clientsById.get('plain').compat, []);
+  assert.equal(load(undefined).clientsById.get('plain').compat, null);
   assert.throws(() => load(['openwebui']), /compat must be a list of distinct layers: codex/);
   assert.throws(() => load(['codex', 'codex']), /compat must be a list/);
   assert.throws(() => load('codex'), /compat must be a list/);
@@ -171,4 +176,31 @@ test('codex layer emulates custom tools with functions on GLM only, and restores
     assert.equal(upstream.tools[0].type, 'custom', `${key === CODEX_KEY ? 'codex' : 'plain'} ${model}`);
     assert.equal(upstream.messages[1].tool_calls[0].type, 'custom');
   }
+});
+
+test('without explicit compat config, Codex requests are detected by originator or user-agent', async t => {
+  const f = await startFixture(t);
+  const body = { model: HYDROGEN, input: 'hi', client_metadata: { thread_id: 't1' } };
+  const catalog = '/v1/codex/models?client_version=0.180.0';
+  const tui = { 'user-agent': 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) tmux-256color' };
+  for (const headers of [{ originator: 'codex_exec' }, { originator: 'codex_cli_rs' }, { originator: 'codex-tui' }, tui]) {
+    const label = JSON.stringify(headers);
+    assert.equal((await f.request(PLAIN_KEY, catalog, null, 'GET', headers)).status, 200, label);
+    const r = await f.request(PLAIN_KEY, '/v1/responses', body, 'POST', headers);
+    assert.equal(r.status, 200, label);
+    assert.ok(!JSON.stringify(f.calls.at(-1).jsonBody).includes('client_metadata'), label);
+  }
+  assert.deepEqual(f.logs.filter(e => e.route === '/v1/responses').map(e => e.compat), [['codex'], ['codex'], ['codex'], ['codex']]);
+
+  // Other clients stay strict: no Codex endpoints, client_metadata is rejected, nothing is logged.
+  for (const headers of [{}, { originator: 'opencode' }, { originator: 'my-codex' }, { 'user-agent': 'codexy/1.0' }]) {
+    const label = JSON.stringify(headers);
+    assert.equal((await f.request(PLAIN_KEY, catalog, null, 'GET', headers)).status, 404, label);
+    assert.equal((await f.request(PLAIN_KEY, '/v1/responses', body, 'POST', headers)).status, 400, label);
+  }
+  assert.equal(f.logs.filter(e => e.route === '/v1/responses' && e.status === 400).filter(e => e.compat).length, 0);
+
+  // An explicit empty list turns detection off for that client.
+  assert.equal((await f.request(OFF_KEY, catalog, null, 'GET', { originator: 'codex_exec' })).status, 404);
+  assert.equal((await f.request(OFF_KEY, '/v1/responses', body, 'POST', { originator: 'codex_exec' })).status, 400);
 });

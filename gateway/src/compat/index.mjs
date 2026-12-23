@@ -15,19 +15,28 @@ for (const layer of layers.values()) {
   }
 }
 
-export function clientHasLayer(client, name) {
-  return (client?.compat ?? []).includes(name);
+/**
+ * Layers active for this request. A client's explicit "compat" list wins (an empty list turns
+ * layers off); otherwise each layer decides from the request whether it applies.
+ */
+export function activeLayers(client, req) {
+  if (Array.isArray(client?.compat)) return client.compat;
+  return [...layers.values()].filter(layer => layer.detect?.(req)).map(layer => layer.name);
+}
+
+export function layerActive(client, req, name) {
+  return activeLayers(client, req).includes(name);
 }
 
 /**
- * Create one request's Responses hooks for every layer enabled for the client, or null.
+ * Create one request's Responses hooks for every active layer, or null.
  * Each layer's `responses()` returns fresh per-request hooks sharing request state:
  * - request(body): before routing and core validation.
  * - route(body, routeMatch): after routing, before core validation.
  * - events(list) / result(response): applied to core output.
  */
-export function responsesHooks(client) {
-  const active = (client?.compat ?? []).map(name => layers.get(name)?.responses?.()).filter(Boolean);
+export function responsesHooks(client, req) {
+  const active = activeLayers(client, req).map(name => layers.get(name)?.responses?.()).filter(Boolean);
   return active.length ? composeHooks(active) : null;
 }
 
