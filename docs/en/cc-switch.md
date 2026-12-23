@@ -2,9 +2,9 @@
 
 English | [简体中文](../zh-CN/cc-switch.md)
 
-CC Switch can connect to `gateway` via either **Chat Completions** (`/v1/chat/completions`, Google models) or **Responses (native)** (`/v1`, both Google and `chatgpt/*` SIWC models).
+CC Switch can connect to `gateway` via either **Chat Completions** (`/v1/chat/completions`) or **Responses (native)** (`/v1`). Both modes support Google, MaaS, and `chatgpt/*` models.
 
-## 1. OpenAI Chat Completions Mode (Google Models)
+## 1. OpenAI Chat Completions Mode
 
 Use when CC Switch translates Codex Responses calls into OpenAI Chat Completions:
 
@@ -17,9 +17,9 @@ Use when CC Switch translates Codex Responses calls into OpenAI Chat Completions
 | Upstream Format | `OpenAI Chat Completions` |
 | Full URL | Enabled |
 
-> Note: `siwc-responses` upstreams (`chatgpt/*`) do not support `/v1/chat/completions` and return HTTP `400 unsupported_protocol`; use Responses (native) mode below for ChatGPT OAuth slots.
+> Note: Chat Completions requests must use standard fields only; unknown fields return HTTP `400 unknown_parameter`. For `chatgpt/*` models, `temperature`, `top_p`, `max_tokens`, `stop` and `seed` return `400 unsupported_parameter`. Chat Completions has no field for Gemini thought summaries; use Responses (native) mode to see them.
 
-## 2. Responses (native) Mode (Google & ChatGPT OAuth)
+## 2. Responses (native) Mode
 
 Use when CC Switch forwards Responses payloads natively to `gateway`:
 

@@ -2,11 +2,11 @@
 
 [English](../en/cc-switch.md) | 简体中文
 
-CC Switch 可按两种模式接入 `gateway`：使用 **Chat Completions** 模式接入 Google 模型（`/v1/chat/completions`），或使用 **Responses (native)** 模式同时接入 Google 与 `chatgpt/*` 订阅模型（`/v1`）。
+CC Switch 可按两种模式接入 `gateway`：**Chat Completions** 模式（`/v1/chat/completions`）或 **Responses (native)** 模式（`/v1`）。两种模式都支持 Google、MaaS 与 `chatgpt/*` 模型。
 
-## 1. OpenAI Chat Completions 模式（Google 模型）
+## 1. OpenAI Chat Completions 模式
 
-适用于由 CC Switch 在客户端侧完成 Responses → Chat Completions 转换后交给 `gateway` 透传给 Google：
+适用于由 CC Switch 在客户端侧完成 Responses → Chat Completions 转换后再交给 `gateway`：
 
 | CC Switch 字段 | 配置值 |
 | --- | --- |
@@ -17,9 +17,9 @@ CC Switch 可按两种模式接入 `gateway`：使用 **Chat Completions** 模�
 | 上游格式 | `OpenAI Chat Completions` |
 | 完整 URL | 开启 |
 
-> 注：`siwc-responses`（`chatgpt/*`）上游不支持 `/v1/chat/completions`（会返回 `400 unsupported_protocol`），使用 ChatGPT 订阅模型请采用下方的 **Responses (native)** 模式。
+> 注：Chat Completions 请求只能使用标准字段，未知字段返回 `400 unknown_parameter`。`chatgpt/*` 模型不支持 `temperature`、`top_p`、`max_tokens`、`stop` 和 `seed`，会返回 `400 unsupported_parameter`。Chat Completions 没有 Gemini 思考摘要的字段，要看思考摘要请使用 **Responses (native)** 模式。
 
-## 2. Responses (native) 模式（Google + ChatGPT 订阅）
+## 2. Responses (native) 模式
 
 由 `gateway` 直接处理 Responses 请求：
 

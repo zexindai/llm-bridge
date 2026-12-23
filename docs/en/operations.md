@@ -91,7 +91,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ## 5. Logging & Diagnostics
 
 - `auth` (along with `authorize` and `manager`) uses `logging: driver: none`.
-- `gateway` logs structured JSON request metadata (`request_id`, `route`, `model`, `client_id`, `upstream`, `upstream_request_id`, `status`, `timings_ms`, etc.) without request or response bodies.
+- `gateway` logs structured JSON request metadata (`request_id`, `route`, `model`, `client_id`, `upstream`, `upstream_request_id`, `status`, `timings_ms`, `compat` for applied client compatibility layers, etc.) without request or response bodies.
 - Sending `SIGUSR2` enables temporary reasoning diagnostics for 10 minutes without restarting:
   ```bash
   docker compose kill -s SIGUSR2 gateway

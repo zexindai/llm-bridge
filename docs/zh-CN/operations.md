@@ -91,7 +91,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ## 5. 日志与诊断
 
 - `auth`、`authorize` 与 `manager` 均设置 `logging: driver: none`。
-- `gateway` 输出结构化 JSON 请求日志（包含 `request_id`、`route`、`model`、`client_id`、`upstream`、`upstream_request_id`、`status`、`timings_ms` 等元数据），不记录请求或响应正文。
+- `gateway` 输出结构化 JSON 请求日志（包含 `request_id`、`route`、`model`、`client_id`、`upstream`、`upstream_request_id`、`status`、`timings_ms`、记录实际启用兼容层的 `compat` 等元数据），不记录请求或响应正文。
 - 发送 `SIGUSR2` 可在不重启容器的情况下开启 10 分钟临时推理诊断日志：
   ```bash
   docker compose kill -s SIGUSR2 gateway

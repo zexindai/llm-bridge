@@ -1,32 +1,28 @@
-# Codex / Codex CLI 直接接入指南
+# Codex / Codex CLI 直连配置
 
 [English](../en/codex_config.md) | 简体中文
 
-Codex 桌面端与 Codex CLI 可通过 `gateway` 的 `/v1/responses` 接口直接接入（支持 Google 模型无状态翻译，也支持经过授权的 `chatgpt/*` 个人订阅模型原生直通）。
+Codex 桌面版与 Codex CLI 直接连接 `gateway` 的 `/v1/responses` 接口：Google 模型转换为 Gemini，MaaS 模型（DeepSeek、GLM）转换为 OpenAI 兼容 Chat，ChatGPT OAuth 的 `chatgpt/*` 模型原样透传。
 
-## 准备配置文件
+## 准备 `config.toml`
 
-将以下两个仓库文件放入 Codex 配置目录（Linux/macOS 为 `~/.codex/`，Windows 为 `%USERPROFILE%\.codex\`）：
-
-- [config.toml.example](../../config/codex/config.toml.example) → 重命名为 `config.toml`
-- [models.json](../../config/codex/models.json) → 保持文件名 `models.json`
-
-如已有 `config.toml`，请先备份后合并以下顶层键与 `[model_providers.llm_bridge]` 段（顶层键须位于第一个 `[table]` 之前）：
+把 [config.toml.example](../../config/codex/config.toml.example) 合并进 Codex 主目录（Linux/macOS 为 `~/.codex/`，Windows 为 `%USERPROFILE%\.codex\`）下的 `config.toml`。顶层配置项要放在第一个 `[table]` 之前：
 
 ```toml
 model = "google/gemini-4-hydrogen"
 model_provider = "llm_bridge"
 model_reasoning_effort = "low"
 model_reasoning_summary = "none"
-model_catalog_json = "models.json"
 web_search = "live"
 
 [features]
+api_key_model_discovery = true
 standalone_web_search = true
 
 [model_providers.llm_bridge]
 name = "LLM Bridge"
 base_url = "https://api.example.com/v1"
+model_catalog_url = "https://api.example.com/v1/codex/models"
 experimental_bearer_token = "REPLACE_WITH_CLIENT_KEY"
 wire_api = "responses"
 requires_openai_auth = false
@@ -39,17 +35,24 @@ remote_compaction = "unsupported"
 external_web_access = true
 ```
 
-将 `base_url` 改为你的 `https://你的域名/v1` 或 `http://BRIDGE_HOST:4000/v1`，将 `experimental_bearer_token` 替换为 `.env` 中对应的 `CLIENT_KEY_*`，并按需选择 `model`（例如 `google/gemini-4-hydrogen`、`google/gemini-4-neon` 或 `google/gemini-4-carbon`）。
+按需修改 `base_url` 和 `model_catalog_url`（`https://your-domain/v1…` 或 `http://BRIDGE_HOST:4000/v1…`）、`experimental_bearer_token`（填 `.env` 中的某个 `CLIENT_KEY_*`）以及 `model`（如 `google/gemini-4-hydrogen` 或 `google/gemini-4-neon`）。
 
-## 搜索与多上游模型使用
+模型目录由网关根据 [config/codex/models.json](../../config/codex/models.json) 提供，并按客户端可用的模型过滤，Codex 客户端不需要本地目录文件。Codex 依赖这份目录：没有它，Codex 会退回默认的模型元数据，也不会提供 `apply_patch`。标准的模型列表 `GET /v1/models` 不能代替它。
 
-- 使用 Google 模型且开启 `web_search = "live"` 时，独立联网搜索走 `POST /v1/alpha/search`。可在 `config.json` 的对应 `clients` 条目中配置 `"search_model": "google/gemini-4-hydrogen"`，使 DeepSeek / GLM 对话也能由 Hydrogen 代理搜索。
-- 若该客户端在 `config.json` 中配置了 `allow_personal: true` 与 `model_prefix: "chatgpt/"`，通过 `GET /v1/models` 可查看已同步的 `chatgpt/<slug>` 模型并在 `/v1/responses` 直接调用。
+## Codex 兼容层
 
-## 启动核验
+网关根据 Codex 请求的 `originator` / `User-Agent` 请求头自动识别 Codex，并启用 Codex 兼容层，网关侧不需要任何配置。兼容层会去掉 Codex 发送的非标准字段 `client_metadata`，提供目录和搜索接口，并为 GLM 适配 `apply_patch`。如需对某个客户端强制开启或关闭，在 `config.json` 中设置 `compat`（见 [Codex 兼容层](configuration.md#codex-兼容层)）。
+
+## 搜索与多上游使用
+
+- 设置 `web_search = "live"` 后，Codex 通过 `POST /v1/alpha/search` 联网搜索，网关用 Gemini 的 Google 搜索完成，返回带来源的结果与 URL。在 `config.json` 中为客户端设置 `search_model`（如 `"google/gemini-4-hydrogen"`），使用 DeepSeek 或 GLM 对话时也能用 Gemini 搜索。
+- 搜索请求用到网关不支持的操作时（打开网页、严格的域名或时间过滤、超过四个查询），返回 400，模型会改用普通查询重试。
+- 如果客户端在 `config.json` 中设置了 `allow_personal: true` 且包含 `model_prefix: "chatgpt/"` 规则，也可以在 `/v1/responses` 上使用 `chatgpt/<slug>` 模型，可用的 slug 见 `GET /v1/models`。
+
+## 验证
 
 1. 确认 `curl --fail http://BRIDGE_HOST:4000/healthz` 返回 `{"status":"ok"}`。
-2. 重启 Codex（以及后台残留的 `codex app-server` 守护进程）。
-3. 新建对话测试短文本、只读文件工具（`apply_patch`）与实时搜索。
+2. 重启 Codex（以及正在运行的 `codex app-server` 守护进程）。
+3. 新开会话，测试简短文本、执行命令、改文件（`apply_patch`）和联网搜索。
 
-如更换了 `config.toml` 中的客户端 Key，请开启新对话，因为加密思考状态（`encrypted_content`）与客户端 Key 绑定。
+思考状态（`encrypted_content`）与客户端 Key 和模型绑定。更换 Key 后建议新开会话以保留完整的推理上下文；旧会话仍可继续使用。

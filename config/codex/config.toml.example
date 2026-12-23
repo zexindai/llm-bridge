@@ -3,16 +3,18 @@ model = "google/gemini-4-hydrogen"
 model_provider = "llm_bridge"
 model_reasoning_effort = "low"
 model_reasoning_summary = "none"
-model_catalog_json = "models.json"
 web_search = "live"
 
 [features]
+# Load the model catalog from the gateway (model_catalog_url below).
+api_key_model_discovery = true
 standalone_web_search = true
 
 # Merge or replace the existing provider table; do not duplicate table headers.
 [model_providers.llm_bridge]
 name = "LLM Bridge"
 base_url = "https://api.example.com/v1"
+model_catalog_url = "https://api.example.com/v1/codex/models"
 experimental_bearer_token = "REPLACE_WITH_CLIENT_KEY"
 wire_api = "responses"
 requires_openai_auth = false

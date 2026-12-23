@@ -4,12 +4,12 @@ English | [简体中文](README.zh-CN.md)
 
 A self-hosted LLM API gateway and credential service built with Node.js 24 and Go 1.24 using standard libraries only, running as two containers:
 
-- **`gateway` (Node.js 24)**: Authenticates client Bearer keys, routes `(client_id, model)` requests to configured upstreams with optional fallback, translates and forwards Google (AI Platform & AI Studio) and OpenAI ChatGPT OAuth (`/v1/responses`) APIs, and records SQLite usage and cost estimates.
+- **`gateway` (Node.js 24)**: Authenticates client Bearer keys, routes `(client_id, model)` requests to configured upstreams with optional fallback, and translates between the public OpenAI interfaces (Chat Completions, Responses, Embeddings) and each upstream's own standard interface: Gemini `generateContent` on Google AI Platform and AI Studio, OpenAI-compatible Chat for AI Platform MaaS models (DeepSeek, GLM), and ChatGPT Responses through OAuth. It records SQLite usage and cost estimates.
 - **`auth` (Go 1.24)**: Holds upstream API keys (`auth.env`) and OAuth sessions (`auth-credentials` volume), serves `gateway` over a Unix socket (`app.sock`), and provides CLI slot management (`admin.sock`) and on-demand LAN HTTPS browser OAuth pairing (`authorize` profile).
 
 ## Container Images
 
-Both images are published together under the same version tag (for example `1.1.0`, plus `latest`) for `linux/amd64` and `linux/arm64`, and `compose.yaml` pulls both:
+Both images are published together under the same version tag (for example `2.0.0`, plus `latest`) for `linux/amd64` and `linux/arm64`, and `compose.yaml` pulls both:
 
 | Image | Role |
 | --- | --- |
@@ -69,18 +69,20 @@ Requires Docker Compose 2.30.0 or newer. See [Deployment & Operations](docs/en/o
 | --- | --- | --- | --- |
 | `GET /healthz` | Service | None | Local health check (verifies SQLite readability) |
 | `GET /v1/models` | OpenAI-compatible | Bearer Client Key | Lists permitted static models and active OAuth models |
-| `POST /v1/chat/completions` | OpenAI-compatible | Bearer Client Key | Google Chat Completions passthrough and fallback (`siwc-responses` returns 400) |
-| `POST /v1/responses` | OpenAI-compatible | Bearer Client Key | Google Responses↔Chat translation or OpenAI SIWC `/v1/responses` passthrough |
+| `POST /v1/chat/completions` | OpenAI-compatible | Bearer Client Key | Gemini via native `generateContent`, ChatGPT via Responses translation, MaaS models passed through after validation |
+| `POST /v1/responses` | OpenAI-compatible | Bearer Client Key | Gemini via native `generateContent`, MaaS models via Chat translation, ChatGPT passed through |
 | `POST /v1/embeddings` | OpenAI-compatible | Bearer Client Key | OpenAI Embeddings via AI Platform or AI Studio (alias `/v1/embedding`) |
-| `GET /v1/codex/models` | Non-standard (Codex) | Bearer Client Key | Model capability catalog for Codex / Codex CLI, filtered from `config/codex/models.json` |
-| `POST /v1/alpha/search` | Non-standard (Codex) | Bearer Client Key | Standalone web search for Codex / Codex CLI via Google (`search_model` override and AI Studio fallback) |
+| `GET /v1/codex/models` | Codex compatibility | Bearer Client Key | Model capability catalog for Codex, filtered from `config/codex/models.json` (Codex requests only) |
+| `POST /v1/alpha/search` | Codex compatibility | Bearer Client Key | Standalone web search for Codex through Gemini Google Search on the client's `search_model` (Codex requests only) |
 | `GET /v1/usage` | Non-standard (Bridge) | Bearer Client Key | Per-client totals/daily/monthly/hourly usage (omits internal `upstream` names) |
 
+- The OpenAI-compatible endpoints validate requests strictly: unknown fields return `400 unknown_parameter` and features the upstream cannot honor return `400 unsupported_parameter`. See [Protocol Behavior](docs/en/configuration.md#3-protocol-behavior).
+- The Codex compatibility endpoints are available only to requests detected as Codex (or to clients configured with `"compat": ["codex"]`). Other clients get `404`.
 - View usage and cost breakdowns on the host:
   ```bash
   docker compose exec -T gateway node src/usage-cli.mjs --cost
   ```
-- See [Usage and Pricing](docs/en/configuration.md#4-usage-and-pricing) for pricing snapshots (`gcp-global-standard.json`, `google-ai-studio-paid.json`), billing modes (`payg`, `subscription`, `free`), and legacy `gcp-llm-bridge` SQLite import (`migrate-usage-cli.mjs`).
+- See [Usage and Pricing](docs/en/configuration.md#4-usage-and-pricing) for pricing snapshots (`gcp-global-standard.json`, `google-ai-studio-paid.json`) and billing modes (`payg`, `subscription`, `free`).
 
 ## Documentation
 
