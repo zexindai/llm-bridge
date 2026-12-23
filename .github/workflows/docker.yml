@@ -1,0 +1,157 @@
+name: Test, build and publish images
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Set up Go 1.24
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5
+        with:
+          go-version: '1.24'
+      - name: Test gateway (Node.js 24)
+        run: node --test gateway/test/*.test.mjs
+      - name: Test auth (Go 1.24)
+        working-directory: auth
+        run: go vet ./... && go test -race ./...
+
+  build:
+    name: Build gateway and auth images
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build gateway image
+        run: docker build -f gateway/Dockerfile --tag llm-bridge-gateway:local .
+      - name: Build auth image
+        run: docker build -f auth/Dockerfile --tag llm-bridge-auth:local .
+      - name: Verify distroless auth image has no shell
+        run: |
+          if docker run --rm --entrypoint /bin/sh llm-bridge-auth:local -c true 2>/dev/null; then
+            echo "auth image unexpectedly contains /bin/sh" >&2
+            exit 1
+          fi
+
+  publish:
+    name: Publish to GHCR
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       (startsWith(github.ref, 'refs/tags/v') ||
+        contains(github.event.head_commit.message, '[publish image]')))
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.image.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Validate version and determine image names
+        id: image
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          package_version = json.loads(Path('gateway/package.json').read_text())['version']
+          tag = os.environ['RELEASE_TAG'] if os.environ['RELEASE_REF'].startswith('refs/tags/') else 'v' + package_version
+          if not re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag):
+              raise SystemExit('Use a stable version tag, for example v1.0.0')
+          version = tag[1:]
+          if version != package_version:
+              raise SystemExit('The tag must match gateway/package.json version')
+          prefix = 'ghcr.io/' + os.environ['REPOSITORY'].lower()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('gateway_name=' + prefix + '-gateway', file=output)
+              print('auth_name=' + prefix + '-auth', file=output)
+              print('version=' + version, file=output)
+          PY
+      - name: Set up ARM emulation
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish gateway image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: gateway/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.image.outputs.gateway_name }}:${{ steps.image.outputs.version }}
+            ${{ steps.image.outputs.gateway_name }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+      - name: Build and publish auth image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: auth/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.image.outputs.auth_name }}:${{ steps.image.outputs.version }}
+            ${{ steps.image.outputs.auth_name }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+
+  release:
+    name: Create GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish version tag and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: v${{ needs.publish.outputs.version }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists."
+          else
+            gh release create "$RELEASE_TAG" --target "$RELEASE_SHA" \
+              --title "$RELEASE_TAG" --generate-notes --latest
+          fi
