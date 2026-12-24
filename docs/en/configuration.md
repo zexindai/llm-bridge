@@ -67,7 +67,7 @@ For Gemini and embeddings, `fallback` can name a second Google upstream that sup
 
 ## Models and Requests
 
-- Check `GET /v1/models` for available models. A model outside the client's routes returns `404 model_not_found`, and the message lists the models the key can request.
+- Check `GET /v1/models` for available models. Models can include a display name in `name`, taken from the ChatGPT subscription catalog or, for `google/` models, the AI Studio catalog. Catalogs are cached for an hour. A model outside the client's routes returns `404 model_not_found`, and the message lists the models the key can request.
 - Use standard OpenAI fields. For Gemini and MaaS, unknown parameters return `400 unknown_parameter`. Unsupported options return `400 unsupported_parameter`. Examples include `store: true`, `previous_response_id`, `background: true` and Chat Completions `n > 1`.
 - Send the conversation history with each turn. Preserve `reasoning` items and tool call IDs exactly. Changing the client key or model can interrupt reasoning across turns.
 

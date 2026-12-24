@@ -67,7 +67,7 @@ Gemini 和向量模型可用 `fallback` 指定另一个支持该模型的 Google
 
 ## 模型与请求
 
-- 通过 `GET /v1/models` 查看可用模型。请求未获授权的模型会返回 `404 model_not_found`，提示中会列出该密钥可用的模型。
+- 通过 `GET /v1/models` 查看可用模型。模型可带 `name` 显示名称：ChatGPT 模型取自订阅的模型目录，`google/` 模型取自 AI Studio 的模型目录。模型目录缓存一小时。请求未获授权的模型会返回 `404 model_not_found`，提示中会列出该密钥可用的模型。
 - 使用 OpenAI 标准字段。在 Gemini 和 MaaS 请求中，未知参数返回 `400 unknown_parameter`。不支持的选项会返回 `400 unsupported_parameter`，例如 `store: true`、`previous_response_id`、`background: true` 或 Chat Completions 的 `n > 1`。
 - 每轮请求都要带上对话历史，原样保留 `reasoning` 项和工具调用 ID。更换客户端密钥或模型可能导致推理上下文中断。
 

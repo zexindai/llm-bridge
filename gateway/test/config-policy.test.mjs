@@ -299,3 +299,67 @@ test('model_prefix routes accept an optional models allowlist under the prefix',
   assert.throws(() => withRoute({ ...base, models: ['chatgpt/a', 'chatgpt/a'] }), /duplicate model "chatgpt\/a"/);
   assert.throws(() => withRoute({ models: ['chatgpt/a'], strip_prefix: true, upstream: 'chatgpt-personal' }), /strip_prefix is only valid with model_prefix/);
 });
+
+test('/v1/models names models from upstream catalogs and caches catalogs for an hour', async () => {
+  const cfg = loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: TEST_ROUTES, codexModels: TEST_CODEX });
+  let clock = 0;
+  const policy = createPolicy(cfg, { now: () => clock });
+  const calls = [];
+  let studioDown = false;
+  const catalogs = {
+    'google-ai-studio-1': [{ slug: 'gemini-4-hydrogen', display_name: 'Gemini 4 Hydrogen' }],
+    'chatgpt-personal': [{ slug: 'gpt-a', display_name: 'GPT-A' }, { slug: 'gpt-b' }],
+  };
+  const authTransport = { listModels: async slot => {
+    calls.push(slot);
+    if (slot === 'google-ai-studio-1' && studioDown) throw Object.assign(new Error('down'), { code: 'model_catalog_unavailable' });
+    return structuredClone(catalogs[slot]);
+  } };
+  const list = async () => Object.fromEntries((await policy.listClientModels('selfuse', authTransport)).map(m => [m.id, m]));
+
+  const first = await list();
+  assert.equal(first['google/gemini-4-hydrogen'].name, 'Gemini 4 Hydrogen');
+  assert.equal('name' in first['google/gemini-4-argon'], false);
+  assert.equal('name' in first['deepseek-ai/deepseek-v4.1-flash-1017-maas'], false);
+  assert.equal(first['chatgpt/gpt-a'].name, 'GPT-A');
+  assert.equal('name' in first['chatgpt/gpt-b'], false);
+  assert.deepEqual(Object.keys(first['chatgpt/gpt-a']).sort(), ['id', 'name', 'object', 'owned_by']);
+  assert.deepEqual(calls.sort(), ['chatgpt-personal', 'google-ai-studio-1']);
+
+  // Within the hour: served from cache.
+  clock = 59 * 60_000;
+  await list();
+  assert.equal(calls.length, 2);
+
+  // After the hour: the stale copy is served at once and one background refresh runs.
+  catalogs['google-ai-studio-1'][0].display_name = 'Gemini 4 Hydrogen (renamed)';
+  clock = 61 * 60_000;
+  assert.equal((await list())['google/gemini-4-hydrogen'].name, 'Gemini 4 Hydrogen');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 4);
+  assert.equal((await list())['google/gemini-4-hydrogen'].name, 'Gemini 4 Hydrogen (renamed)');
+
+  // A failed refresh keeps the previous catalog and is not retried for five minutes.
+  studioDown = true;
+  clock = 200 * 60_000;
+  await list();
+  await new Promise(resolve => setImmediate(resolve));
+  const afterFailure = calls.length;
+  assert.equal((await list())['google/gemini-4-hydrogen'].name, 'Gemini 4 Hydrogen (renamed)');
+  clock = 204 * 60_000;
+  await list();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(c => c === 'google-ai-studio-1').length, calls.slice(0, afterFailure).filter(c => c === 'google-ai-studio-1').length);
+  clock = 206 * 60_000;
+  await list();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(calls.length > afterFailure, 'retries after the back-off');
+
+  // A cold catalog that fails is not refetched on every listing.
+  const cold = createPolicy(cfg, { now: () => clock });
+  const coldCalls = [];
+  const failing = { listModels: async slot => { coldCalls.push(slot); throw new Error('down'); } };
+  await cold.listClientModels('selfuse', failing);
+  await cold.listClientModels('selfuse', failing);
+  assert.equal(coldCalls.length, 2, 'one attempt per catalog, then back off');
+});
