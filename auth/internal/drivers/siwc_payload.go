@@ -140,8 +140,17 @@ func validateResponsesPayload(raw []byte, maxTextChars int) (*validatedResponses
 		upstreamBody["instructions"] = instr
 	}
 
-	rawInput, ok := fields["input"].([]any)
-	if !ok || len(rawInput) < 1 || len(rawInput) > maxResponsesInputItems {
+	var rawInput []any
+	switch v := fields["input"].(type) {
+	case string:
+		// Responses shorthand: a text input is one user message.
+		rawInput = []any{map[string]any{"type": "message", "role": "user", "content": v}}
+	case []any:
+		rawInput = v
+	default:
+		return nil, oidc.NewFailure("invalid_request")
+	}
+	if len(rawInput) < 1 || len(rawInput) > maxResponsesInputItems {
 		return nil, oidc.NewFailure("invalid_request")
 	}
 

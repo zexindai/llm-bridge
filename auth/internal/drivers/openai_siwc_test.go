@@ -162,6 +162,9 @@ func TestSIWCPayloadValidationAndModelCatalog(t *testing.T) {
 		`{"model":"gpt-5.3-codex","input":[{"role":"user","content":[{"type":"input_image","image_url":"http://insecure.example/x.png"}]}]}`,
 		`{"model":"gpt-5.3-codex","input":[{"role":"user","content":[{"type":"input_file","file_id":"file_123"}]}]}`,
 		`{"model":"gpt-5.3-codex","input":[{"role":"user","content":"` + strings.Repeat("a", 201) + `"}]}`,
+		`{"model":"gpt-5.3-codex","input":""}`,
+		`{"model":"gpt-5.3-codex","input":"` + strings.Repeat("a", 201) + `"}`,
+		`{"model":"gpt-5.3-codex","input":42}`,
 	}
 	for _, body := range badPayloads {
 		rec := httptest.NewRecorder()
@@ -374,5 +377,16 @@ func TestSIWCConcurrencyGateAccountSignalsAndProbe(t *testing.T) {
 	stAfter, _ := st.Status()
 	if stAfter.Action != "check_account" || stAfter.PauseReason == nil || *stAfter.PauseReason != store.IneligibleReason {
 		t.Fatalf("expected H5 persisted check_account pause, got %+v", stAfter)
+	}
+}
+
+func TestSIWCStringInputBecomesOneUserMessage(t *testing.T) {
+	v, err := validateResponsesPayload([]byte(`{"model":"gpt-5.3-codex","input":"hi","store":false}`), 200)
+	if err != nil {
+		t.Fatalf("expected string input to be accepted: %v", err)
+	}
+	got, _ := json.Marshal(v.UpstreamBody["input"])
+	if string(got) != `[{"content":"hi","role":"user","type":"message"}]` {
+		t.Fatalf("unexpected upstream input: %s", got)
 	}
 }
