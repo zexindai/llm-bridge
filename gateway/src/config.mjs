@@ -502,14 +502,40 @@ function loadJSONFile(path, label) {
   return parseStrictJSON(raw, label);
 }
 
+// Retired models map an old model ID to the ID clients should request instead.
+function validateRetiredModels(raw, clients) {
+  const retired = new Map();
+  if (raw === undefined) return retired;
+  if (!plainObject(raw)) throw new Error('config.json retired_models must be an object');
+  for (const [model, replacement] of Object.entries(raw)) {
+    if (!MODEL_ID_RE.test(model)) throw new Error(`retired_models key "${model}" must be a model ID`);
+    if (typeof replacement !== 'string' || !MODEL_ID_RE.test(replacement)) {
+      throw new Error(`retired_models["${model}"] must be a model ID`);
+    }
+    if (replacement === model) throw new Error(`retired_models["${model}"] must name a different model`);
+    retired.set(model, replacement);
+  }
+  for (const [model, replacement] of retired) {
+    if (retired.has(replacement)) throw new Error(`retired_models["${model}"] names another retired model`);
+  }
+  for (const client of clients) {
+    for (const rule of client.routes) {
+      const routed = rule.kind === 'models' ? rule.models.find(model => retired.has(model)) : undefined;
+      if (routed) throw new Error(`client "${client.clientId}" still routes retired model "${routed}"`);
+    }
+  }
+  return retired;
+}
+
 function validateConfigDoc(raw, env, requireClientKeys) {
   if (!plainObject(raw)) throw new Error('config.json root must be an object');
-  assertAllowedKeys(raw, new Set(['version', 'upstreams', 'clients']), 'config.json');
+  assertAllowedKeys(raw, new Set(['version', 'upstreams', 'clients', 'retired_models']), 'config.json');
   if (raw.version !== 1) throw new Error('config.json version must be 1');
 
   const { map: upstreams, order: upstreamOrder } = validateUpstreamsMap(raw.upstreams);
   const { clients, clientsById } = validateClientsMap(raw.clients, upstreams, env, requireClientKeys);
-  return { upstreams, upstreamOrder, clients, clientsById };
+  const retiredModels = validateRetiredModels(raw.retired_models, clients);
+  return { upstreams, upstreamOrder, clients, clientsById, retiredModels };
 }
 
 /**
@@ -533,6 +559,7 @@ export function loadConfig(env = process.env, opts = {}) {
       version: opts.upstreams?.version ?? opts.routes?.version ?? 1,
       upstreams: opts.upstreams?.upstreams,
       clients: opts.routes?.clients,
+      ...(opts.routes?.retired_models !== undefined ? { retired_models: opts.routes.retired_models } : {}),
     };
   } else {
     rawConfig = loadJSONFile(configFile, 'config.json');
@@ -543,7 +570,7 @@ export function loadConfig(env = process.env, opts = {}) {
     throw new Error('codex models.json must contain a models array');
   }
 
-  const { upstreams, upstreamOrder, clients, clientsById } = validateConfigDoc(rawConfig, env, requireClientKeys);
+  const { upstreams, upstreamOrder, clients, clientsById, retiredModels } = validateConfigDoc(rawConfig, env, requireClientKeys);
 
   const authSocket = env.AUTH_SOCKET?.trim() || '/run/llm-bridge-auth/app.sock';
   if (!authSocket) throw new Error('AUTH_SOCKET must be a non-empty socket path');
@@ -576,6 +603,7 @@ export function loadConfig(env = process.env, opts = {}) {
     upstreamOrder,
     clients,
     clientsById,
+    retiredModels,
     bridgeApiKeys,
     codexModels: Object.freeze(structuredClone(rawCodexModels)),
   });

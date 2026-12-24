@@ -53,12 +53,12 @@ const googleProtocols = new Set(['ai-platform', 'ai-studio']);
  * Responses path: the search request becomes a web_search Responses request, optionally on the
  * client's configured search model, and the Responses result becomes a search result.
  */
-export function searchHooks({ resolve, searchModel, setSearchModel }) {
+export function searchHooks({ resolve, denied, searchModel, setSearchModel }) {
   return {
     request(value) {
       const body = toSearchRequest(value);
       if (typeof body.model !== 'string' || !body.model.length) throw new ResponsesError('model is required.', 'model');
-      if (!resolve(body.model)) throw new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
+      if (!resolve(body.model)) throw denied(body.model);
       if (searchModel) {
         body.model = searchModel;
         setSearchModel(searchModel);

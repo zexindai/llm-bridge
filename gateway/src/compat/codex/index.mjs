@@ -57,6 +57,7 @@ export const codexLayer = Object.freeze({
       handle({ req, res, config, policy, client, relayResponses, responsesOptions }) {
         const hooks = searchHooks({
           resolve: model => policy.resolve(client.clientId, model),
+          denied: model => policy.deniedModelError(model),
           searchModel: client.searchModel,
           setSearchModel: responsesOptions.setSearchModel,
         });

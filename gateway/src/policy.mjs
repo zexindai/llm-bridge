@@ -1,4 +1,6 @@
 
+import { ResponsesError } from './standard/errors.mjs';
+
 const SAFE_REQUESTED_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$/;
 
 /**
@@ -78,6 +80,15 @@ export function createPolicy(config) {
       });
     }
     return null;
+  }
+
+  // The error for a model this client cannot use; a retired model names its replacement.
+  function deniedModelError(requestedModel) {
+    const replacement = typeof requestedModel === 'string' ? config.retiredModels?.get(requestedModel) : undefined;
+    if (replacement) {
+      return new ResponsesError(`The model ${requestedModel} has been retired. Use ${replacement} instead.`, 'model', 'model_not_found', 404);
+    }
+    return new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
   }
 
   function staticModelsForClient(clientId) {
@@ -182,6 +193,7 @@ export function createPolicy(config) {
 
   return Object.freeze({
     resolve,
+    deniedModelError,
     staticModelsForClient,
     listClientModels,
     policyMatrix,

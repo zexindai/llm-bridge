@@ -127,9 +127,9 @@ async function startUDSAuth(t, handler) {
   return { socketPath, calls, server };
 }
 
-async function startGateway(t, socketPath, { diagnostics = false, usageStore } = {}) {
+async function startGateway(t, socketPath, { diagnostics = false, usageStore, routes = ROUTES } = {}) {
   const logs = [];
-  const config = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes: ROUTES, codexModels: CODEX_MODELS });
+  const config = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes, codexModels: CODEX_MODELS });
   const gw = createBridgeServer(config, {
     log: e => logs.push(e),
     reasoningDiagnosticsEnabled: () => diagnostics,
@@ -551,4 +551,39 @@ test('streamed Gemini Chat drops thought parts, omits non-standard fields, and e
   assert.deepEqual(chunks[2].choices, []);
   assert.equal(chunks[2].usage.completion_tokens, 10);
   assert.equal(chunks[2].usage.completion_tokens_details.reasoning_tokens, 4);
+});
+
+test('retired models return model_not_found naming the replacement on every endpoint before reaching auth', async t => {
+  const authMock = await startUDSAuth(t, (_call, _req, res) => { res.writeHead(500); res.end(); });
+  const routes = { ...ROUTES, retired_models: { 'google/gemini-4-carbon': NEON, 'google/gemini-embedding-001': 'google/gemini-embedding-2' } };
+  const { port } = await startGateway(t, authMock.socketPath, { routes });
+  const post = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SHARED}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const retired = {
+    message: `The model google/gemini-4-carbon has been retired. Use ${NEON} instead.`,
+    type: 'invalid_request_error', param: 'model', code: 'model_not_found',
+  };
+
+  for (const [path, body] of [
+    ['/v1/responses', { model: 'google/gemini-4-carbon', input: 'hi' }],
+    ['/v1/chat/completions', { model: 'google/gemini-4-carbon', messages: [{ role: 'user', content: 'hi' }] }],
+  ]) {
+    const res = await post(path, body);
+    assert.equal(res.status, 404, path);
+    assert.deepEqual((await res.json()).error, retired, path);
+  }
+
+  const emb = await post('/v1/embeddings', { model: 'google/gemini-embedding-001', input: 'hi' });
+  assert.equal(emb.status, 404);
+  assert.equal((await emb.json()).error.message, 'The model google/gemini-embedding-001 has been retired. Use google/gemini-embedding-2 instead.');
+
+  // A model that is merely outside this client's routes keeps the generic 403.
+  const other = await post('/v1/responses', { model: HYDROGEN, input: 'hi' });
+  assert.equal(other.status, 403);
+  assert.equal((await other.json()).error.code, 'model_not_allowed');
+
+  assert.equal(authMock.calls.length, 0);
 });

@@ -75,9 +75,7 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
     if (stopped) return;
 
     const routeMatch = policy.resolve(client.clientId, model);
-    if (!routeMatch) {
-      throw new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
-    }
+    if (!routeMatch) throw policy.deniedModelError(model);
     if (!supportsModel(routeMatch.upstream.protocol, model)) {
       throw new ResponsesError('Embedding model unavailable on the assigned upstream.', 'model', 'model_not_allowed', 403);
     }
