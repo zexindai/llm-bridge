@@ -90,8 +90,6 @@ export async function relayChat(req, res, config, {
       const denied = policy.deniedModelError(client.clientId, chat.model);
       return fail(denied.status, denied.code, denied.param, denied.message);
     }
-    await policy.authorizeModel(client.clientId, routeMatch, authTransport, { requestId });
-    if (stopped) return;
     setModel(routeMatch.canonicalModel);
     if (Object.hasOwn(embeddingModels, routeMatch.canonicalModel)) {
       return fail(403, 'model_not_allowed', 'model');

@@ -370,7 +370,7 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
       const rule = item.routes[idx];
       const ctx = `client "${clientId}" routes[${idx}]`;
       if (!plainObject(rule)) throw new Error(`${ctx} must be an object`);
-      assertAllowedKeys(rule, new Set(['models', 'model_prefix', 'strip_prefix', 'latest_per_family', 'upstream', 'fallback']), ctx);
+      assertAllowedKeys(rule, new Set(['models', 'model_prefix', 'strip_prefix', 'upstream', 'fallback']), ctx);
 
       const hasModels = rule.models !== undefined;
       const hasPrefix = rule.model_prefix !== undefined;
@@ -402,7 +402,6 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
 
       if (!hasPrefix) {
         if (rule.strip_prefix !== undefined) throw new Error(`${ctx} strip_prefix is only valid with model_prefix`);
-        if (rule.latest_per_family !== undefined) throw new Error(`${ctx} latest_per_family is only valid with model_prefix`);
         if (!Array.isArray(rule.models) || rule.models.length === 0) {
           throw new Error(`${ctx} models must be a non-empty array`);
         }
@@ -456,18 +455,10 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
             allowed.push(model);
           }
         }
-        if (rule.latest_per_family !== undefined) {
-          if (typeof rule.latest_per_family !== 'boolean') throw new Error(`${ctx} latest_per_family must be a boolean`);
-          if (rule.latest_per_family && hasModels) throw new Error(`${ctx} latest_per_family cannot be combined with models`);
-          if (rule.latest_per_family && primary.protocol !== 'siwc-responses') {
-            throw new Error(`${ctx} latest_per_family requires an upstream with a model catalog`);
-          }
-        }
         validatedRoutes.push(Object.freeze({
           kind: 'prefix',
           modelPrefix: rule.model_prefix,
           stripPrefix: rule.strip_prefix === true,
-          latestPerFamily: rule.latest_per_family === true,
           models: allowed && Object.freeze(allowed),
           upstream: rule.upstream,
           fallback: fallbackSlot,
