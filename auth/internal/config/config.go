@@ -111,6 +111,8 @@ type rawConfig struct {
 	Version   *int                    `json:"version"`
 	Upstreams map[string]*rawUpstream `json:"upstreams"`
 	Clients   json.RawMessage         `json:"clients,omitempty"`
+	// Gateway-owned; auth only accepts the field.
+	RetiredModels json.RawMessage `json:"retired_models,omitempty"`
 }
 
 type rawUpstream struct {

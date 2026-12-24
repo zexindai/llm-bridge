@@ -335,6 +335,11 @@ func TestUnifiedConfigWithClientsSection(t *testing.T) {
 		t.Fatalf("unexpected upstreams: %#v", cfg.Upstreams)
 	}
 
+	withRetired := strings.Replace(unified, `"version": 1,`, `"version": 1, "retired_models": {"google/gemini-4-hydrogen": "google/gemini-helium"},`, 1)
+	if _, err := LoadFromBytes([]byte(withRetired), VisibilityAll, env); err != nil {
+		t.Fatalf("expected unified config with retired_models to load cleanly: %v", err)
+	}
+
 	dupInClients := strings.Replace(unified, `"selfuse": {`, `"selfuse": {"key_env": "A", "key_env": "B",`, 1)
 	if _, err := LoadFromBytes([]byte(dupInClients), VisibilityAll, env); err == nil {
 		t.Fatal("expected duplicate key inside clients section to be rejected")
