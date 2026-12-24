@@ -137,6 +137,8 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
     assert.ok(Number(call.headers['content-length']) > 0);
     assert.equal(call.headers.authorization, undefined);
     assert.equal(call.body.model, 'gpt-5.2-codex');
+    // Go auth openai_siwc only accepts input as an array of items.
+    assert.ok(Array.isArray(call.body.input));
 
     if (mode === 'stream_ok') {
       res.writeHead(200, {
@@ -184,6 +186,7 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   assert.equal(r1.headers.get('x-upstream-request-id'), 'req_openai_stream_1');
   const sseBody = await r1.text();
   assert.match(sseBody, /response\.completed/);
+  assert.deepEqual(f.calls.at(-1).body.input, [{ type: 'message', role: 'user', content: 'hi' }]);
 
   // 2. Non-streaming SIWC passthrough
   mode = 'nonstream_ok';
@@ -195,6 +198,16 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   assert.equal(r2.status, 200);
   assert.equal(r2.headers.get('x-upstream-request-id'), 'req_openai_json_2');
   assert.equal((await r2.json()).status, 'completed');
+
+  // Array input passes through unchanged.
+  const items = [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }];
+  const r2b = await fetch(`http://127.0.0.1:${f.port}/v1/responses`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'chatgpt/gpt-5.2-codex', input: items, stream: false }),
+  });
+  assert.equal(r2b.status, 200);
+  assert.deepEqual(f.calls.at(-1).body.input, items);
 
   // 3. Same single key routes Google chat model cleanly to google-ai-platform
   const rGoogle = await fetch(`http://127.0.0.1:${f.port}/v1/chat/completions`, {
@@ -250,12 +263,12 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   const rows = f.usageStore.queryDetailed({ clientIds: ['selfuse'] }).rows;
   const siwcRow = rows.find(r => r.upstream === 'chatgpt-personal' && r.route === '/v1/responses');
   assert.equal(siwcRow.model, 'chatgpt/gpt-5.2-codex');
-  assert.equal(siwcRow.requests, 4);
-  assert.equal(siwcRow.successes, 2);
+  assert.equal(siwcRow.requests, 5);
+  assert.equal(siwcRow.successes, 3);
   assert.equal(siwcRow.failures, 2);
-  assert.equal(siwcRow.input_tokens, 130);
+  assert.equal(siwcRow.input_tokens, 160);
   assert.equal(siwcRow.cached_input_tokens, 20);
-  assert.equal(siwcRow.output_tokens, 52);
+  assert.equal(siwcRow.output_tokens, 64);
   assert.equal(siwcRow.reasoning_output_tokens, 10);
   const siwcChatRow = rows.find(r => r.upstream === 'chatgpt-personal' && r.route === '/v1/chat/completions');
   assert.equal(siwcChatRow.requests, 1);

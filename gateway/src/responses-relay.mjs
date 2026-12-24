@@ -114,7 +114,13 @@ export async function relayResponses(req, res, config, {
         throw new ResponsesError('stream must be a boolean.', 'stream');
       }
       const clientStream = body.stream === true;
-      const outboundBody = { ...body, model: routeMatch.upstreamModel };
+      // Pass through as-is except for the upstream model and the standard string-input
+      // shorthand, which auth only accepts in its equivalent one-user-message form.
+      const outboundBody = {
+        ...body,
+        model: routeMatch.upstreamModel,
+        ...(typeof body.input === 'string' ? { input: [{ type: 'message', role: 'user', content: body.input }] } : {}),
+      };
       const payloadBytes = Buffer.from(JSON.stringify(outboundBody));
 
       setUpstream?.(routeMatch.upstreamSlot);
