@@ -2,14 +2,22 @@ package drivers
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"llm-bridge/auth/internal/config"
 	"llm-bridge/auth/internal/egress"
+	"llm-bridge/auth/internal/oidc"
 )
 
-const defaultAIStudioOrigin = "https://generativelanguage.googleapis.com"
+const (
+	defaultAIStudioOrigin   = "https://generativelanguage.googleapis.com"
+	maxAIStudioCatalogPages = 10
+	maxAIStudioCatalogBytes = 4 << 20
+)
 
 type googleAIStudioDriver struct {
 	upstream *config.Upstream
@@ -85,4 +93,57 @@ func (d *googleAIStudioDriver) resolveTarget(upstreamPath string) (egress.Target
 		InjectHeader: "x-goog-api-key",
 		InjectValue:  d.upstream.Secret,
 	}, true
+}
+
+// ListModels returns the AI Studio model catalog with official display names.
+func (d *googleAIStudioDriver) ListModels(ctx context.Context) ([]ModelEntry, error) {
+	out := []ModelEntry{}
+	pageToken := ""
+	for page := 0; page < maxAIStudioCatalogPages; page++ {
+		target := buildTargetURL(d.origin, "/v1beta/models")
+		query := url.Values{"pageSize": {"1000"}}
+		if pageToken != "" {
+			query.Set("pageToken", pageToken)
+		}
+		target.RawQuery = query.Encode()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+		if err != nil {
+			return nil, oidc.NewFailure("model_catalog_unavailable")
+		}
+		req.Header.Set("x-goog-api-key", d.upstream.Secret)
+		resp, err := d.proxy.Client().Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, oidc.NewFailure("model_catalog_unavailable")
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAIStudioCatalogBytes+1))
+		_ = resp.Body.Close()
+		if readErr != nil || len(body) > maxAIStudioCatalogBytes || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, oidc.NewFailure("model_catalog_unavailable")
+		}
+		var doc struct {
+			Models []struct {
+				Name        string `json:"name"`
+				DisplayName string `json:"displayName"`
+			} `json:"models"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(body, &doc); err != nil {
+			return nil, oidc.NewFailure("invalid_model_catalog")
+		}
+		for _, m := range doc.Models {
+			slug, ok := strings.CutPrefix(m.Name, "models/")
+			if !ok || !isModelSlug(slug) || strings.TrimSpace(m.DisplayName) == "" {
+				continue
+			}
+			out = append(out, ModelEntry{Slug: slug, DisplayName: m.DisplayName})
+		}
+		if doc.NextPageToken == "" {
+			break
+		}
+		pageToken = doc.NextPageToken
+	}
+	return out, nil
 }

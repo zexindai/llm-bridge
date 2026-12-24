@@ -175,6 +175,9 @@ func NewProxy(opts Options) *Proxy {
 	}
 }
 
+// Client returns the upstream HTTP client: bounded timeouts, no redirects.
+func (p *Proxy) Client() *http.Client { return p.client }
+
 // Serve proxies r to target without buffering large bodies or leaking secrets.
 func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, target Target) {
 	if target.URL == nil {

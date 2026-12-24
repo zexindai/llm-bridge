@@ -240,3 +240,56 @@ func TestStatusesAndSIWCUninitialized(t *testing.T) {
 		t.Fatalf("expected 401 not_connected for uninitialized siwc egress, got %d (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAIStudioModelCatalogPaginatesWithDisplayNames(t *testing.T) {
+	fail := false
+	var gotKeys, gotQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKeys = append(gotKeys, r.Header.Get("x-goog-api-key"))
+		gotQueries = append(gotQueries, r.URL.Path+"?"+r.URL.RawQuery)
+		if fail {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"message":"key ai-studio-secret-456 denied"}}`)
+			return
+		}
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-helium","displayName":"Gemini Helium"},{"name":"models/no-name","displayName":" "},{"name":"tunedModels/x","displayName":"X"}],"nextPageToken":"p2"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-embedding-2","displayName":"Gemini Embedding 2"}]}`)
+	}))
+	defer srv.Close()
+
+	reg, err := NewRegistry(testConfig(t), RegistryOptions{
+		OriginOverride: map[string]string{"https://generativelanguage.googleapis.com": srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	drv, _ := reg.Get("gcp-ai-studio-3")
+	cat, ok := drv.(ModelCatalogDriver)
+	if !ok {
+		t.Fatal("ai-studio driver must expose a model catalog")
+	}
+	models, err := cat.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("list models: %v", err)
+	}
+	got, _ := json.Marshal(models)
+	if string(got) != `[{"slug":"gemini-helium","display_name":"Gemini Helium"},{"slug":"gemini-embedding-2","display_name":"Gemini Embedding 2"}]` {
+		t.Fatalf("unexpected catalog: %s", got)
+	}
+	if len(gotQueries) != 2 || gotQueries[0] != "/v1beta/models?pageSize=1000" || gotQueries[1] != "/v1beta/models?pageSize=1000&pageToken=p2" {
+		t.Fatalf("unexpected requests: %v", gotQueries)
+	}
+	for _, k := range gotKeys {
+		if k != "ai-studio-secret-456" {
+			t.Fatalf("expected API key header, got %q", k)
+		}
+	}
+
+	fail = true
+	if _, err := cat.ListModels(context.Background()); err == nil || strings.Contains(err.Error(), "ai-studio-secret-456") {
+		t.Fatalf("expected a sanitized catalog error, got %v", err)
+	}
+}
