@@ -154,6 +154,50 @@ test('a ChatGPT prefix allowlist limits listed and routable models to the catalo
   assert.equal(f.calls.filter(c => c.url.includes('/egress/')).length, 1);
 });
 
+test('latest_per_family builds the allowlist from the catalog: listing, routing, caching and fail-open', async t => {
+  const routes = structuredClone(ROUTES);
+  routes.clients.selfuse.routes[1].latest_per_family = true;
+  let catalogUp = true;
+  const f = await startFixture(t, (call, res) => {
+    if (call.url === '/v1/upstreams/chatgpt-personal/models') {
+      if (!catalogUp) { res.writeHead(503, { 'content-type': 'application/json' }); res.end('{}'); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ models: [{ slug: 'gpt-6.3-astra' }, { slug: 'gpt-6.2-astra' }, { slug: 'gpt-6-luna' }, { slug: 'gpt-5.6-luna' }] }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'r', object: 'response', status: 'completed', output: [] }));
+  }, routes);
+  const headers = { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' };
+  const ask = model => fetch(`http://127.0.0.1:${f.port}/v1/responses`, { method: 'POST', headers, body: JSON.stringify({ model, input: 'hi' }) });
+  const catalogCalls = () => f.calls.filter(c => c.url.endsWith('/models')).length;
+
+  const listed = await fetch(`http://127.0.0.1:${f.port}/v1/models`, { headers });
+  assert.deepEqual((await listed.json()).data.map(m => m.id), ['google/gemini-4-argon', 'chatgpt/gpt-6.3-astra', 'chatgpt/gpt-6-luna']);
+
+  assert.equal((await ask('chatgpt/gpt-6.3-astra')).status, 200);
+  const old = await ask('chatgpt/gpt-6.2-astra');
+  assert.equal(old.status, 404);
+  assert.equal((await old.json()).error.message, 'The model chatgpt/gpt-6.2-astra is not available for this key. '
+    + 'Available models: google/gemini-4-argon, chatgpt/gpt-6.3-astra, chatgpt/gpt-6-luna.');
+  const chatOld = await fetch(`http://127.0.0.1:${f.port}/v1/chat/completions`, {
+    method: 'POST', headers, body: JSON.stringify({ model: 'chatgpt/gpt-5.6-luna', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(chatOld.status, 404);
+  assert.equal(catalogCalls(), 1, 'catalog is cached across listing and requests');
+  assert.equal(f.calls.filter(c => c.url.includes('/egress/')).length, 1);
+
+  // A fresh gateway whose catalog is unavailable lets the request through to auth.
+  catalogUp = false;
+  const g = await startFixture(t, (call, res) => {
+    if (call.url.endsWith('/models')) { res.writeHead(503, { 'content-type': 'application/json' }); res.end('{}'); return; }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'r', object: 'response', status: 'completed', output: [] }));
+  }, routes);
+  const passed = await fetch(`http://127.0.0.1:${g.port}/v1/responses`, { method: 'POST', headers, body: JSON.stringify({ model: 'chatgpt/gpt-6.2-astra', input: 'hi' }) });
+  assert.equal(passed.status, 200);
+});
+
 test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, forwards X-Upstream-Request-Id, and records usage', async t => {
   let mode = 'stream_ok';
   const f = await startFixture(t, (call, res) => {

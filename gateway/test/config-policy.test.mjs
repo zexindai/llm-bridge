@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { loadConfig, parseStrictJSON } from '../src/config.mjs';
 import { createPolicy } from '../src/policy.mjs';
 import { runPolicyCLI } from '../src/policy-cli.mjs';
+import { latestPerFamily } from '../src/model-families.mjs';
 
 const TEST_UPSTREAMS = {
   version: 1,
@@ -298,4 +299,29 @@ test('model_prefix routes accept an optional models allowlist under the prefix',
   assert.throws(() => withRoute({ ...base, models: ['chatgpt/'] }), /must be a model ID starting with "chatgpt\/"/);
   assert.throws(() => withRoute({ ...base, models: ['chatgpt/a', 'chatgpt/a'] }), /duplicate model "chatgpt\/a"/);
   assert.throws(() => withRoute({ models: ['chatgpt/a'], strip_prefix: true, upstream: 'chatgpt-personal' }), /strip_prefix is only valid with model_prefix/);
+});
+
+test('latestPerFamily keeps the highest numeric version of each family', () => {
+  assert.deepEqual(latestPerFamily([
+    'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol',
+    'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-reserve',
+  ]), ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-reserve']);
+  assert.deepEqual(latestPerFamily(['m-6.10-x', 'm-6.9-x', 'm-7-x', 'm-6.10.1-x']), ['m-7-x']);
+  assert.deepEqual(latestPerFamily(['m-6-x', 'm-6.0-x']), ['m-6-x']);
+  assert.deepEqual(latestPerFamily(['chatgpt/gpt-5-a', 'chatgpt/gpt-5.1-a']), ['chatgpt/gpt-5.1-a']);
+});
+
+test('latest_per_family is a boolean on catalog-backed prefix routes without models', () => {
+  const withRoute = route => {
+    const routes = structuredClone(TEST_ROUTES);
+    routes.clients.selfuse.routes[2] = route;
+    return loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes, codexModels: TEST_CODEX });
+  };
+  const base = { model_prefix: 'chatgpt/', strip_prefix: true, upstream: 'chatgpt-personal' };
+  const cfg = withRoute({ ...base, latest_per_family: true });
+  assert.equal(createPolicy(cfg).policyMatrix('selfuse').at(-1).match, 'chatgpt/* (strip prefix) (latest per family)');
+  assert.throws(() => withRoute({ ...base, latest_per_family: 'yes' }), /latest_per_family must be a boolean/);
+  assert.throws(() => withRoute({ ...base, latest_per_family: true, models: ['chatgpt/a'] }), /cannot be combined with models/);
+  assert.throws(() => withRoute({ model_prefix: 'google/', upstream: 'google-ai-platform', latest_per_family: true }), /requires an upstream with a model catalog/);
+  assert.throws(() => withRoute({ models: ['chatgpt/a'], upstream: 'chatgpt-personal', latest_per_family: true }), /only valid with model_prefix/);
 });

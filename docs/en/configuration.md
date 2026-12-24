@@ -61,7 +61,7 @@ Keep `"version": 1` and define at least one entry in both `upstreams` and `clien
 | `search_model` | An allowed Gemini model for Codex web search |
 | `compat` | Optional override for [Codex detection](codex_config.md#codex-detection) |
 
-Each route names an `upstream` and matches either `models` (exact IDs) or `model_prefix`. Exact matches take priority. Use `publisher/model` for Google models. For ChatGPT, set `"model_prefix": "chatgpt/"` and `"strip_prefix": true` so clients can request `chatgpt/<slug>`. To allow and list only some models, add `models` to the prefix route, for example `"models": ["chatgpt/gpt-6.3-astra"]`.
+Each route names an `upstream` and matches either `models` (exact IDs) or `model_prefix`. Exact matches take priority. Use `publisher/model` for Google models. For ChatGPT, set `"model_prefix": "chatgpt/"` and `"strip_prefix": true` so clients can request `chatgpt/<slug>`. To allow and list only some models, add `models` to the prefix route, for example `"models": ["chatgpt/gpt-6.3-astra"]`. Or set `"latest_per_family": true` on the ChatGPT route to build that list from the subscription catalog: models are grouped by name without the version number, such as `gpt-*-astra`, and only the highest version in each group is listed and allowed.
 
 For Gemini and embeddings, `fallback` can name a second Google upstream that supports the model. The gateway retries once on HTTP `401`, `403` or `429` before output starts. For AI Studio embeddings, use another AI Studio upstream. MaaS and ChatGPT requests stay on the selected upstream.
 

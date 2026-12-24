@@ -1,6 +1,8 @@
 
+import { latestPerFamily } from './model-families.mjs';
 import { ResponsesError } from './standard/errors.mjs';
 
+const CATALOG_TTL_MS = 5 * 60_000;
 const SAFE_REQUESTED_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$/;
 
 /**
@@ -78,6 +80,7 @@ export function createPolicy(config) {
         ruleType: 'prefix',
         modelPrefix: rule.modelPrefix,
         stripPrefix: rule.stripPrefix,
+        rule,
       });
     }
     return null;
@@ -87,7 +90,11 @@ export function createPolicy(config) {
   function deniedModelError(clientId, requestedModel) {
     const entry = clientIndex.get(clientId);
     const available = entry
-      ? [...entry.staticModels.map(item => item.model), ...entry.prefixes.flatMap(({ rule }) => rule.models ?? [`${rule.modelPrefix}*`])]
+      ? [...entry.staticModels.map(item => item.model), ...entry.prefixes.flatMap(({ rule, upstream }) => {
+        if (rule.models) return rule.models;
+        const catalog = rule.latestPerFamily ? cachedCatalog(upstream.slot) : null;
+        return catalog ? catalogModelsFor(clientId, rule, upstream.slot, catalog) : [`${rule.modelPrefix}*`];
+      })]
       : [];
     const name = typeof requestedModel === 'string' && SAFE_REQUESTED_MODEL_RE.test(requestedModel)
       ? `The model ${requestedModel}`
@@ -102,66 +109,94 @@ export function createPolicy(config) {
     return entry.staticModels.map(item => item.model);
   }
 
+  // Upstream model catalogs (ChatGPT subscription), shared across requests for CATALOG_TTL_MS.
+  const catalogs = new Map();
+
+  function cachedCatalog(slot) {
+    const entry = catalogs.get(slot);
+    return entry?.models && Date.now() - entry.at < CATALOG_TTL_MS ? entry.models : null;
+  }
+
+  function catalogFor(slot, authTransport, { log, requestId, clientId } = {}) {
+    const cached = cachedCatalog(slot);
+    if (cached) return Promise.resolve(cached);
+    const pending = catalogs.get(slot)?.pending;
+    if (pending) return pending;
+    const promise = authTransport.listModels(slot, { requestId })
+      .then(catalog => {
+        if (!Array.isArray(catalog)) throw Object.assign(new Error('invalid catalog'), { code: 'upstream_unavailable' });
+        const models = catalog.filter(item => item && typeof item.slug === 'string' && item.slug).map(item => item.slug);
+        catalogs.set(slot, { at: Date.now(), models });
+        return models;
+      })
+      .catch(err => {
+        catalogs.delete(slot);
+        log?.({
+          event: 'dynamic_models_unavailable',
+          ...(requestId ? { request_id: requestId } : {}),
+          ...(clientId ? { client_id: clientId } : {}),
+          upstream: slot,
+          code: err?.code ?? 'upstream_unavailable',
+        });
+        return null;
+      });
+    catalogs.set(slot, { pending: promise });
+    return promise;
+  }
+
+  // Canonical IDs a catalog-backed prefix rule allows: catalog entries under the prefix,
+  // narrowed by its models allowlist or reduced to the newest of each family.
+  function catalogModelsFor(clientId, rule, slot, catalog) {
+    const ids = [];
+    for (const slug of catalog) {
+      let canonical;
+      if (rule.stripPrefix) canonical = `${rule.modelPrefix}${slug}`;
+      else if (slug.startsWith(rule.modelPrefix) && slug.length > rule.modelPrefix.length) canonical = slug;
+      else continue;
+      const resolved = resolve(clientId, canonical);
+      if (resolved && resolved.upstreamSlot === slot && !ids.includes(canonical)) ids.push(canonical);
+    }
+    return rule.latestPerFamily ? latestPerFamily(ids) : ids;
+  }
+
+  // Reject a resolved model that a latest_per_family rule leaves out. Without a catalog the
+  // request passes; auth still checks the model against the subscription.
+  async function authorizeModel(clientId, routeMatch, authTransport, opts = {}) {
+    if (!routeMatch?.rule?.latestPerFamily || !authTransport) return;
+    const catalog = await catalogFor(routeMatch.upstreamSlot, authTransport, { ...opts, clientId });
+    if (!catalog) return;
+    if (!catalogModelsFor(clientId, routeMatch.rule, routeMatch.upstreamSlot, catalog).includes(routeMatch.canonicalModel)) {
+      throw deniedModelError(clientId, routeMatch.canonicalModel);
+    }
+  }
+
   async function listClientModels(clientId, authTransport, { log, requestId } = {}) {
     const entry = clientIndex.get(clientId);
     if (!entry) return [];
 
     const out = [];
     const seen = new Set();
-    const slotCatalogCache = new Map();
-
-    const addStatic = model => {
+    const add = (model, ownedBy) => {
       if (seen.has(model)) return;
       seen.add(model);
-      out.push({ id: model, object: 'model', owned_by: model.includes('/') ? model.split('/')[0] : 'llm-bridge' });
+      out.push({ id: model, object: 'model', owned_by: ownedBy ?? (model.includes('/') ? model.split('/')[0] : 'llm-bridge') });
     };
 
     for (const rule of entry.client.routes) {
       const upstream = config.upstreams.get(rule.upstream);
       if (rule.kind === 'models') {
-        for (const model of rule.models) addStatic(model);
+        for (const model of rule.models) add(model);
         continue;
       }
-      // Catalog-backed prefixes list the catalog filtered by the allowlist; others list the allowlist.
+      // Catalog-backed prefixes list the catalog (narrowed per rule); others list their allowlist.
       if (upstream.protocol !== 'siwc-responses') {
-        for (const model of rule.models ?? []) addStatic(model);
+        for (const model of rule.models ?? []) add(model);
         continue;
       }
       if (!authTransport) continue;
-
-      let catalogPromise = slotCatalogCache.get(upstream.slot);
-      if (!catalogPromise) {
-        catalogPromise = authTransport.listModels(upstream.slot, { requestId }).catch(err => {
-          log?.({
-            event: 'dynamic_models_unavailable',
-            ...(requestId ? { request_id: requestId } : {}),
-            client_id: clientId,
-            upstream: upstream.slot,
-            code: err?.code ?? 'upstream_unavailable',
-          });
-          return null;
-        });
-        slotCatalogCache.set(upstream.slot, catalogPromise);
-      }
-      const catalog = await catalogPromise;
-      if (!Array.isArray(catalog)) continue;
-
-      for (const item of catalog) {
-        if (!item || typeof item.slug !== 'string' || !item.slug) continue;
-        let canonical;
-        if (rule.stripPrefix) {
-          canonical = `${rule.modelPrefix}${item.slug}`;
-        } else if (item.slug.startsWith(rule.modelPrefix) && item.slug.length > rule.modelPrefix.length) {
-          canonical = item.slug;
-        } else {
-          continue;
-        }
-        const resolved = resolve(clientId, canonical);
-        if (!resolved || resolved.upstreamSlot !== upstream.slot) continue;
-        if (seen.has(canonical)) continue;
-        seen.add(canonical);
-        out.push({ id: canonical, object: 'model', owned_by: upstream.vendor });
-      }
+      const catalog = await catalogFor(upstream.slot, authTransport, { log, requestId, clientId });
+      if (!catalog) continue;
+      for (const model of catalogModelsFor(clientId, rule, upstream.slot, catalog)) add(model, upstream.vendor);
     }
 
     return out;
@@ -176,7 +211,7 @@ export function createPolicy(config) {
         const fb = rule.fallback ? config.upstreams.get(rule.fallback) : null;
         const match = rule.kind === 'models'
           ? rule.models.join(', ')
-          : `${rule.models ? rule.models.join(', ') : `${rule.modelPrefix}*`}${rule.stripPrefix ? ' (strip prefix)' : ''}`;
+          : `${rule.models ? rule.models.join(', ') : `${rule.modelPrefix}*`}${rule.stripPrefix ? ' (strip prefix)' : ''}${rule.latestPerFamily ? ' (latest per family)' : ''}`;
         rows.push({
           client_id: client.clientId,
           label: client.label,
@@ -203,6 +238,7 @@ export function createPolicy(config) {
 
   return Object.freeze({
     resolve,
+    authorizeModel,
     deniedModelError,
     staticModelsForClient,
     listClientModels,
