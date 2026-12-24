@@ -59,7 +59,7 @@ const ROUTES = {
   },
 };
 
-async function startFixture(t, handler) {
+async function startFixture(t, handler, routes = ROUTES) {
   const dir = mkdtempSync(join(tmpdir(), 'gw-siwc-test-'));
   const socketPath = join(dir, 'app.sock');
   const calls = [];
@@ -77,7 +77,7 @@ async function startFixture(t, handler) {
 
   const usageStore = new UsageStore(':memory:');
   const logs = [];
-  const cfg = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes: ROUTES, codexModels: { models: [] } });
+  const cfg = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes, codexModels: { models: [] } });
   const gw = createBridgeServer(cfg, { log: e => logs.push(e), usageStore });
   gw.listen(0, '127.0.0.1');
   await once(gw, 'listening');
@@ -118,6 +118,40 @@ test('dynamic /v1/models merges static Google models with OAuth catalog and appl
     headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SHARED}` },
   });
   assert.deepEqual((await sharedModels.json()).data.map(m => m.id), ['google/gemini-4-argon']);
+});
+
+test('a ChatGPT prefix allowlist limits listed and routable models to the catalog entries it names', async t => {
+  const routes = structuredClone(ROUTES);
+  routes.clients.selfuse.routes[1].models = ['chatgpt/gpt-5.2-codex', 'chatgpt/gpt-9-missing'];
+  const f = await startFixture(t, (call, res) => {
+    if (call.url === '/v1/upstreams/chatgpt-personal/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ models: [{ slug: 'gpt-5.2-codex' }, { slug: 'gpt-5' }] }));
+      return;
+    }
+    assert.equal(call.url, '/v1/egress/chatgpt-personal/v1/responses');
+    assert.equal(call.body.model, 'gpt-5.2-codex');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'r', object: 'response', status: 'completed', output: [] }));
+  }, routes);
+  const headers = { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' };
+
+  // Listed: catalog entries that are also allowlisted; an allowlisted model missing from the catalog is not listed.
+  const listed = await fetch(`http://127.0.0.1:${f.port}/v1/models`, { headers });
+  assert.deepEqual((await listed.json()).data.map(m => m.id), ['google/gemini-4-argon', 'chatgpt/gpt-5.2-codex']);
+
+  const ok = await fetch(`http://127.0.0.1:${f.port}/v1/responses`, {
+    method: 'POST', headers, body: JSON.stringify({ model: 'chatgpt/gpt-5.2-codex', input: 'hi' }),
+  });
+  assert.equal(ok.status, 200);
+
+  const denied = await fetch(`http://127.0.0.1:${f.port}/v1/responses`, {
+    method: 'POST', headers, body: JSON.stringify({ model: 'chatgpt/gpt-5', input: 'hi' }),
+  });
+  assert.equal(denied.status, 404);
+  assert.equal((await denied.json()).error.message, 'The model chatgpt/gpt-5 is not available for this key. '
+    + 'Available models: google/gemini-4-argon, chatgpt/gpt-5.2-codex, chatgpt/gpt-9-missing.');
+  assert.equal(f.calls.filter(c => c.url.includes('/egress/')).length, 1);
 });
 
 test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, forwards X-Upstream-Request-Id, and records usage', async t => {

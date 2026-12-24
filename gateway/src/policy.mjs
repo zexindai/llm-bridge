@@ -64,6 +64,7 @@ export function createPolicy(config) {
     for (const { rule, upstream, fallback } of entry.prefixes) {
       if (!requestedModel.startsWith(rule.modelPrefix)) continue;
       if (requestedModel.length <= rule.modelPrefix.length) continue;
+      if (rule.models && !rule.models.includes(requestedModel)) continue;
       const upstreamModel = rule.stripPrefix ? requestedModel.slice(rule.modelPrefix.length) : requestedModel;
       if (!upstreamModel || !SAFE_REQUESTED_MODEL_RE.test(upstreamModel)) return null;
       return Object.freeze({
@@ -86,7 +87,7 @@ export function createPolicy(config) {
   function deniedModelError(clientId, requestedModel) {
     const entry = clientIndex.get(clientId);
     const available = entry
-      ? [...entry.staticModels.map(item => item.model), ...entry.prefixes.map(({ rule }) => `${rule.modelPrefix}*`)]
+      ? [...entry.staticModels.map(item => item.model), ...entry.prefixes.flatMap(({ rule }) => rule.models ?? [`${rule.modelPrefix}*`])]
       : [];
     const name = typeof requestedModel === 'string' && SAFE_REQUESTED_MODEL_RE.test(requestedModel)
       ? `The model ${requestedModel}`
@@ -121,7 +122,12 @@ export function createPolicy(config) {
         for (const model of rule.models) addStatic(model);
         continue;
       }
-      if (upstream.protocol !== 'siwc-responses' || !authTransport) continue;
+      // Catalog-backed prefixes list the catalog filtered by the allowlist; others list the allowlist.
+      if (upstream.protocol !== 'siwc-responses') {
+        for (const model of rule.models ?? []) addStatic(model);
+        continue;
+      }
+      if (!authTransport) continue;
 
       let catalogPromise = slotCatalogCache.get(upstream.slot);
       if (!catalogPromise) {
@@ -170,7 +176,7 @@ export function createPolicy(config) {
         const fb = rule.fallback ? config.upstreams.get(rule.fallback) : null;
         const match = rule.kind === 'models'
           ? rule.models.join(', ')
-          : `${rule.modelPrefix}*${rule.stripPrefix ? ' (strip prefix)' : ''}`;
+          : `${rule.models ? rule.models.join(', ') : `${rule.modelPrefix}*`}${rule.stripPrefix ? ' (strip prefix)' : ''}`;
         rows.push({
           client_id: client.clientId,
           label: client.label,

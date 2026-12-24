@@ -279,3 +279,23 @@ test('denied models return model_not_found listing the models the key can reques
   assert.equal(policy.deniedModelError('shared', 'x'.repeat(500)).message,
     'The requested model is not available for this key. Available models: google/gemini-4-argon.');
 });
+
+test('model_prefix routes accept an optional models allowlist under the prefix', () => {
+  const withRoute = route => {
+    const routes = structuredClone(TEST_ROUTES);
+    routes.clients.selfuse.routes[2] = route;
+    return loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes, codexModels: TEST_CODEX });
+  };
+  const base = { model_prefix: 'chatgpt/', strip_prefix: true, upstream: 'chatgpt-personal' };
+  const policy = createPolicy(withRoute({ ...base, models: ['chatgpt/gpt-a', 'chatgpt/gpt-b'] }));
+  assert.equal(policy.resolve('selfuse', 'chatgpt/gpt-a').upstreamModel, 'gpt-a');
+  assert.equal(policy.resolve('selfuse', 'chatgpt/gpt-c'), null);
+  assert.match(policy.deniedModelError('selfuse', 'chatgpt/gpt-c').message, /Available models: .*chatgpt\/gpt-a, chatgpt\/gpt-b\.$/);
+  assert.equal(policy.policyMatrix('selfuse').at(-1).match, 'chatgpt/gpt-a, chatgpt/gpt-b (strip prefix)');
+
+  assert.throws(() => withRoute({ ...base, models: [] }), /models must be a non-empty array/);
+  assert.throws(() => withRoute({ ...base, models: ['gpt-a'] }), /must be a model ID starting with "chatgpt\/"/);
+  assert.throws(() => withRoute({ ...base, models: ['chatgpt/'] }), /must be a model ID starting with "chatgpt\/"/);
+  assert.throws(() => withRoute({ ...base, models: ['chatgpt/a', 'chatgpt/a'] }), /duplicate model "chatgpt\/a"/);
+  assert.throws(() => withRoute({ models: ['chatgpt/a'], strip_prefix: true, upstream: 'chatgpt-personal' }), /strip_prefix is only valid with model_prefix/);
+});

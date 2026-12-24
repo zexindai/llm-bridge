@@ -374,8 +374,8 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
 
       const hasModels = rule.models !== undefined;
       const hasPrefix = rule.model_prefix !== undefined;
-      if (hasModels === hasPrefix) {
-        throw new Error(`${ctx} must set exactly one of models or model_prefix`);
+      if (!hasModels && !hasPrefix) {
+        throw new Error(`${ctx} must set models or model_prefix`);
       }
       if (typeof rule.upstream !== 'string' || !upstreams.has(rule.upstream)) {
         throw new Error(`${ctx} references unknown upstream "${rule.upstream}"`);
@@ -400,7 +400,7 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
         }
       }
 
-      if (hasModels) {
+      if (!hasPrefix) {
         if (rule.strip_prefix !== undefined) throw new Error(`${ctx} strip_prefix is only valid with model_prefix`);
         if (!Array.isArray(rule.models) || rule.models.length === 0) {
           throw new Error(`${ctx} models must be a non-empty array`);
@@ -436,10 +436,30 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
           throw new Error(`client "${clientId}" defines duplicate model_prefix "${rule.model_prefix}"`);
         }
         seenPrefixes.add(rule.model_prefix);
+        // Optional allowlist: only these IDs under the prefix are routed and listed.
+        let allowed = null;
+        if (hasModels) {
+          if (!Array.isArray(rule.models) || rule.models.length === 0) {
+            throw new Error(`${ctx} models must be a non-empty array`);
+          }
+          allowed = [];
+          for (const model of rule.models) {
+            if (typeof model !== 'string' || !MODEL_ID_RE.test(model)
+              || !model.startsWith(rule.model_prefix) || model.length <= rule.model_prefix.length) {
+              throw new Error(`${ctx} model "${model}" must be a model ID starting with "${rule.model_prefix}"`);
+            }
+            if (seenModels.has(model)) {
+              throw new Error(`client "${clientId}" defines duplicate model "${model}" across routes`);
+            }
+            seenModels.add(model);
+            allowed.push(model);
+          }
+        }
         validatedRoutes.push(Object.freeze({
           kind: 'prefix',
           modelPrefix: rule.model_prefix,
           stripPrefix: rule.strip_prefix === true,
+          models: allowed && Object.freeze(allowed),
           upstream: rule.upstream,
           fallback: fallbackSlot,
         }));
@@ -487,6 +507,7 @@ function resolveRouteRule(routes, model) {
   for (const rule of routes) {
     if (rule.kind !== 'prefix') continue;
     if (!model.startsWith(rule.modelPrefix) || model.length <= rule.modelPrefix.length) continue;
+    if (rule.models && !rule.models.includes(model)) continue;
     if (!best || rule.modelPrefix.length > best.modelPrefix.length) best = rule;
   }
   return best;
