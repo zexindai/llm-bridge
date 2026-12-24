@@ -148,6 +148,7 @@ test('geminiThinking maps levels by model capability and rejects disabling on Ge
   assert.deepEqual(geminiThinking({ model: HYDROGEN, effort: 'xhigh' }), { thinkingLevel: 'XHIGH' });
   assert.deepEqual(geminiThinking({ model: NEON, effort: 'max' }), { thinkingLevel: 'XHIGH' });
   assert.deepEqual(geminiThinking({ model: HELIUM, effort: 'xhigh', summary: 'detailed' }), { thinkingLevel: 'XHIGH', includeThoughts: true });
+  assert.deepEqual(geminiThinking({ model: 'google/gemini-helium', effort: 'max' }), { thinkingLevel: 'XHIGH' });
   assert.deepEqual(geminiThinking({ model: CARBON, effort: 'xhigh' }), { thinkingLevel: 'HIGH' });
   assert.deepEqual(geminiThinking({ model: 'google/gemini-2.5-flash', effort: 'none', summary: 'auto' }), { thinkingBudget: 0 });
   assert.equal(geminiThinking({ model: HYDROGEN, summary: 'none' }), undefined);

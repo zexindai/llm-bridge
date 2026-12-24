@@ -1,6 +1,6 @@
 import { unsupported } from '../standard/errors.mjs';
 
-const XHIGH_MODELS = new Set(['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-helium']);
+const XHIGH_MODELS = new Set(['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-helium', 'gemini-4-helium']);
 const DISABLEABLE_RE = /^gemini-2\.5-flash/i;
 
 export function geminiThinking({ model, effort, summary, param = 'reasoning.effort' } = {}) {
