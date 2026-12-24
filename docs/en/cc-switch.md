@@ -15,6 +15,6 @@ Both modes use the same credentials and model settings.
 
 - **Name** — `LLM Bridge`
 - **API Key** — the client key from `.env`
-- **Actual Request Model** — a model from `GET /v1/models`, such as `google/gemini-4-hydrogen` or `chatgpt/<slug>`
+- **Actual Request Model** — a model from `GET /v1/models`, such as `google/gemini-helium` or `chatgpt/<slug>`
 
 If a request returns `403 model_not_allowed`, check the client's [model routes](configuration.md#clients-and-routes).

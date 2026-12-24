@@ -12,7 +12,7 @@ Codex desktop and CLI use `/v1/responses`. Choose a Gemini, DeepSeek, GLM or `ch
 
 | Setting | Value |
 | --- | --- |
-| `model` | An allowed model, such as `google/gemini-4-hydrogen` |
+| `model` | An allowed model, such as `google/gemini-helium` |
 | `base_url` | `https://api.example.com/v1` |
 | `model_catalog_url` | `https://api.example.com/v1/codex/models` |
 | `experimental_bearer_token` | The client key from `.env` |
@@ -21,7 +21,7 @@ Keep `model_catalog_url` so Codex can discover model capabilities and use `apply
 
 ## Web Search
 
-With `web_search = "live"`, Codex uses Google Search through the gateway. To search while using other models, edit the client's entry in `config.json`. Set `search_model` to an allowed Gemini model such as `google/gemini-4-hydrogen`.
+With `web_search = "live"`, Codex uses Google Search through the gateway. To search while using other models, edit the client's entry in `config.json`. Set `search_model` to an allowed Gemini model such as `google/gemini-helium`.
 
 Send up to four queries per request. Opening URLs and filtering by site or date are unsupported.
 

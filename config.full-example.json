@@ -64,12 +64,12 @@
       "key_env": "CLIENT_KEY_DEFAULT",
       "label": "default",
       "allow_personal": true,
-      "search_model": "google/gemini-4-hydrogen",
+      "search_model": "google/gemini-helium",
       "routes": [
         {
           "models": [
             "google/gemini-4-argon",
-            "google/gemini-4-hydrogen",
+            "google/gemini-helium",
             "google/gemini-4-carbon",
             "google/gemini-4-neon",
             "deepseek-ai/deepseek-v4.1-flash-1017-maas",

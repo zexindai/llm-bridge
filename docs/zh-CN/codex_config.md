@@ -12,7 +12,7 @@ Codex 桌面版和 CLI 使用 `/v1/responses`。请选择当前客户端可用�
 
 | 配置项 | 值 |
 | --- | --- |
-| `model` | 已授权的模型，例如 `google/gemini-4-hydrogen` |
+| `model` | 已授权的模型，例如 `google/gemini-helium` |
 | `base_url` | `https://api.example.com/v1` |
 | `model_catalog_url` | `https://api.example.com/v1/codex/models` |
 | `experimental_bearer_token` | `.env` 中的客户端密钥 |
@@ -21,7 +21,7 @@ Codex 桌面版和 CLI 使用 `/v1/responses`。请选择当前客户端可用�
 
 ## 联网搜索
 
-设置 `web_search = "live"` 后，Codex 通过网关使用 Google 搜索。若要在使用其他模型时搜索，请在 `config.json` 的对应客户端下将 `search_model` 设为该客户端可用的 Gemini 模型，例如 `google/gemini-4-hydrogen`。
+设置 `web_search = "live"` 后，Codex 通过网关使用 Google 搜索。若要在使用其他模型时搜索，请在 `config.json` 的对应客户端下将 `search_model` 设为该客户端可用的 Gemini 模型，例如 `google/gemini-helium`。
 
 每次请求最多可提交四条查询。不支持打开网址或按网站、日期筛选。
 

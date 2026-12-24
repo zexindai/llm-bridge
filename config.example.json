@@ -23,7 +23,7 @@
       "routes": [
         {
           "models": [
-            "google/gemini-4-hydrogen",
+            "google/gemini-helium",
             "google/gemini-4-neon",
             "google/gemini-4-carbon"
           ],

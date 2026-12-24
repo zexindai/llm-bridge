@@ -1,5 +1,5 @@
 # Merge these root keys before the first [table] in your existing config.toml.
-model = "google/gemini-4-hydrogen"
+model = "google/gemini-helium"
 model_provider = "llm_bridge"
 model_reasoning_effort = "low"
 model_reasoning_summary = "none"

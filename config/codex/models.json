@@ -1,9 +1,9 @@
 {
   "models": [
     {
-      "slug": "google/gemini-4-hydrogen",
-      "display_name": "Gemini 4 Hydrogen",
-      "description": "Gemini 4 Hydrogen through GCP LLM Bridge.",
+      "slug": "google/gemini-helium",
+      "display_name": "Gemini Helium",
+      "description": "Gemini Helium through GCP LLM Bridge.",
       "base_instructions": "You are Codex, a coding assistant working with the user in their workspace. Follow the user's instructions and applicable repository guidance. Inspect relevant files before changing them, keep edits focused, and preserve unrelated work. Use the available tools and verify changes with appropriate checks. Clearly explain completed work and any remaining limitations. For web search, use search_query with q only; precise filters and page open, click, find, image, finance, weather and sports operations are unavailable. Research follow-up questions with another search_query.",
       "default_reasoning_level": "low",
       "supported_reasoning_levels": [
