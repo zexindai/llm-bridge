@@ -10,7 +10,7 @@ web_search = "live"
 api_key_model_discovery = true
 standalone_web_search = true
 
-# Merge or replace the existing provider table; do not duplicate table headers.
+# Merge these settings into any existing provider table with the same name.
 [model_providers.llm_bridge]
 name = "LLM Bridge"
 base_url = "https://api.example.com/v1"

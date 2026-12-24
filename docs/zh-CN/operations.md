@@ -2,97 +2,91 @@
 
 [English](../en/operations.md) | 简体中文
 
-## 1. 容器组成
+## 容器
 
-| 服务 | 基础镜像 | 运行用户 / 网络 | 主要挂载 |
+| 服务 | 镜像 | 用途 | 默认存储 |
 | --- | --- | --- | --- |
-| `auth` | `gcr.io/distroless/static-debian12:nonroot` | UID `10001`，不暴露 TCP 端口 | `auth.env`、`auth-credentials`、`auth-app-socket`、`auth-admin-socket`、`config.json:ro` |
-| `gateway` | `node:24.22.3-bookworm-slim` | UID `1000`，发布 `${PORT:-4000}` | `.env`、`bridge-usage`、`auth-app-socket:ro`、`config.json:ro`、`codex/models.json:ro`、`pricing:ro` |
-| `authorize`（`--profile authorize`） | 同 `auth` | `network_mode: host` | `tmpfs /run/llm-bridge-auth-op`、`auth-credentials`、`config.json:ro` |
-| `manager`（`--profile manager`） | 同 `auth` | 默认桥接网络 | `auth-credentials`、`auth-admin-socket`、`config.json:ro` |
+| `gateway` | [`ghcr.io/zexindai/llm-bridge-gateway`](https://github.com/zexindai/llm-bridge/pkgs/container/llm-bridge-gateway) | 在 `BIND_IP:PORT` 提供客户端 API | `bridge-usage` 保存用量记录 |
+| `auth` | [`ghcr.io/zexindai/llm-bridge-auth`](https://github.com/zexindai/llm-bridge/pkgs/container/llm-bridge-auth) | 管理上游凭据并发送请求，不对外开放端口 | `auth-credentials` 保存 ChatGPT 会话 |
 
-`auth` 不暴露任何 TCP 端口，并设置 `logging: driver: none`。默认容器名为 `llm-bridge-auth` 与 `llm-bridge-gateway`，可通过 `COMPOSE_PROJECT_NAME` 自定义前缀。
+两个镜像都支持 `linux/amd64` 和 `linux/arm64`。Compose 默认使用 `latest`。如需固定版本，在 `.env` 中将 `GATEWAY_IMAGE` 和 `AUTH_IMAGE` 设为带相同版本标签的完整镜像名。
 
-## 2. 日常启停与维护
+请勿执行 `docker compose down -v`，该命令会删除命名卷及其中的用量记录和 ChatGPT 会话。
+
+## 启动与更新
+
+按[快速开始](../../README.zh-CN.md#快速开始)的前两步准备配置文件。执行 `docker compose up -d` 即可使用已发布的镜像启动或更新两个服务。
+
+如需从源码构建，执行以下命令。在当前终端继续运行 Compose 命令时，保留 `COMPOSE_FILE` 设置。
 
 ```bash
-# 使用 GHCR 预构建镜像启动（compose.yaml）
-docker compose up -d
-
-# 或从本地源码构建启动（compose.build.yaml）
-docker compose -f compose.build.yaml up -d --build
-
-# 修改 .env、auth.env 或 config.json 后重建容器使配置生效
-# （仅调整 config/pricing/*.json 时，usage-cli.mjs --cost 会立即读取新价格，无需重建容器）
-docker compose up -d --force-recreate
-
-# 检查状态、日志与健康检查
-docker compose ps
-docker compose logs --tail=50 gateway
-curl --fail http://127.0.0.1:4000/healthz
-
-# 运行策略检查与费用查询 CLI
-docker compose exec -T gateway node src/policy-cli.mjs
-docker compose exec -T gateway node src/usage-cli.mjs --cost
+export COMPOSE_FILE=compose.build.yaml
+docker compose up -d --build
 ```
 
-`gateway` 在容器内监听 `0.0.0.0:${PORT:-4000}`，并通过 `BIND_IP`（默认 `127.0.0.1`）发布到宿主机。生产环境请勿执行 `docker compose down -v`，以免删除持久化卷 `bridge-usage` 与 `auth-credentials`。
+修改 `.env`、`auth.env` 或 `config.json` 后，执行 `docker compose up -d --force-recreate`。用以下命令检查服务和路由。
 
-## 3. OAuth 配对与管理
+```bash
+docker compose ps
+curl --fail --retry 5 --retry-connrefused http://127.0.0.1:4000/healthz
+docker compose exec -T gateway node src/policy-cli.mjs
+```
 
-为 ChatGPT 订阅槽位（如 `chatgpt-personal`）执行局域网 HTTPS 配对：
+## ChatGPT 登录
 
-1. **终端 1** — 启动绑定到宿主机内网 IP 的临时 `authorize` 容器（默认端口 `18769`；刷新同账号注册时可附加 `--reauthorize`）：
+先配置 `siwc-responses` 上游。以下命令使用 [config.full-example.json](../../config.full-example.json) 中的 `chatgpt-personal`。
+
+1. 将 `192.168.1.10` 替换为宿主机的内网 IPv4 地址。在第一个终端运行以下命令并保持终端开启。重新登录同一账号时追加 `--reauthorize`。
 
    ```bash
    docker compose --profile authorize run --rm --name llm-bridge-authorize authorize \
-     --slot chatgpt-personal --ip 192.168.1.10
+     authorize --slot chatgpt-personal --ip 192.168.1.10
    ```
 
-   等待标准输出打印 `{"authorize":"waiting","url":"https://192.168.1.10:18769/..."}`，在同一 `/24` 网段的浏览器中打开该地址，点击 **Start pairing** 获取 16 位十六进制配对码。
-
-2. **终端 2** — 先查看并核对证书 SHA-256 指纹与浏览器提示一致，再批准配对码：
+2. 在同一 `/24` 网段的浏览器中打开终端输出的 HTTPS 地址（默认端口 `18769`）。在第二个终端查看证书的 SHA-256 指纹，确认与浏览器显示的一致后再配对。
 
    ```bash
    docker exec llm-bridge-authorize /usr/local/bin/llm-bridge-auth authorize-status
-   docker exec llm-bridge-authorize /usr/local/bin/llm-bridge-auth approve <PUBLIC_LABEL>
    ```
 
-3. 在浏览器完成 OpenAI 登录授权；会话凭据写入 `auth-credentials` 后，终端 1 会自动退出。
+3. 点击**获取配对编号**，将 `PUBLIC_LABEL` 替换为页面显示的编号，在两分钟内批准配对。
 
-### 槽位管理（`--profile manager`）
+   ```bash
+   docker exec llm-bridge-authorize /usr/local/bin/llm-bridge-auth approve PUBLIC_LABEL
+   ```
 
-`auth` 运行期间，附加 `--via-admin` 管理在线状态：
+4. 点击**准备授权**，然后点击 **Continue with ChatGPT**。登录后按配对页面提示操作。若跳转到本机回环地址后显示无法连接，将完整回调地址粘贴到配对页面，点击**提交授权结果**。不要分享回调地址。会话保存后，第一个终端中的命令会自动退出。
+
+### 会话管理
+
+在 `auth` 运行期间，按需选择一条命令。将 `MODEL_SLUG` 替换为 `models` 返回的模型名。
 
 ```bash
+# 查看会话状态
 docker compose --profile manager run --rm -T manager status --slot chatgpt-personal --via-admin
+
+# 列出模型或测试指定模型
+docker compose --profile manager run --rm -T manager models --slot chatgpt-personal
+docker compose --profile manager run --rm -T manager probe --slot chatgpt-personal MODEL_SLUG
+
+# 刷新会话
 docker compose --profile manager run --rm -T manager refresh --slot chatgpt-personal --via-admin
+```
+
+如需退出登录并清除已保存的会话，执行以下命令。
+
+```bash
 docker compose --profile manager run --rm -T manager revoke --slot chatgpt-personal --via-admin
 ```
 
-查询可用模型列表或执行测试探针（`<MODEL_SLUG>` 从 `models` 输出中选取）：
+## Nginx
 
-```bash
-docker compose --profile manager run --rm -T manager models --slot chatgpt-personal
-docker compose --profile manager run --rm -T manager probe --slot chatgpt-personal <MODEL_SLUG>
-```
+1. 将 [llm-bridge.conf.example](../../config/nginx/llm-bridge.conf.example) 复制到 `/etc/nginx/conf.d/llm-bridge.conf`。
+2. 替换 `api.example.com`、证书路径和 `192.0.2.10:4000`。若 Nginx 与网关部署在同一宿主机上，默认网关地址为 `127.0.0.1:4000`。
+3. 保留示例中的缓冲和超时设置，以便实时转发流式响应。执行 `sudo nginx -t && sudo systemctl reload nginx` 检查并重载配置。
 
-## 4. Nginx 反向代理
+## 日志
 
-1. 复制 [llm-bridge.conf.example](../../config/nginx/llm-bridge.conf.example) 为 `/etc/nginx/conf.d/llm-bridge.conf`。
-2. 替换域名 `api.example.com`、TLS 证书路径及后端地址（`127.0.0.1:4000` 或自定义的 `BIND_IP:PORT`）。
-3. 保留 `proxy_buffering off`、`proxy_request_buffering off`、`proxy_http_version 1.1`、`Connection ""` 与 600 秒超时设置，确保 SSE 流实时转发。
-4. 校验并重载配置：
-
-```bash
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-## 5. 日志与诊断
-
-- `auth`、`authorize` 与 `manager` 均设置 `logging: driver: none`。
-- `gateway` 输出结构化 JSON 请求日志（包含 `request_id`、`route`、`model`、`client_id`、`upstream`、`upstream_request_id`、`status`、`timings_ms`、记录实际启用兼容层的 `compat` 等元数据），不记录请求或响应正文。
-- 发送 `SIGUSR2` 可在不重启容器的情况下开启 10 分钟临时推理诊断日志：
-  ```bash
-  docker compose kill -s SIGUSR2 gateway
-  ```
+- 用 `docker compose logs --tail=50 gateway` 查看最近的请求。每条 JSON 日志包含请求 ID、路径、状态码和耗时，不记录请求或响应正文。
+- 执行 `docker compose kill -s SIGUSR2 gateway` 可在接下来的十分钟内记录请求的推理参数。
+- `auth`、`authorize` 和 `manager` 不保留容器日志。

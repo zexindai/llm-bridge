@@ -1,139 +1,116 @@
-# Configuration & Routing
+# Configuration
 
 English | [简体中文](../zh-CN/configuration.md)
 
-Configuration uses 3 local files in the repository root and 2 static catalogs under `config/`:
+## Files
 
-| File | Purpose | Used By | Tracking |
-| --- | --- | --- | --- |
-| `.env` | Host Compose settings (`BIND_IP`, `PORT`, `USAGE_DATA_DIR`), `gateway` options, and client `CLIENT_KEY_*` keys | Host Compose & `gateway` | `0600`, gitignored (template: `.env.example`) |
-| `auth.env` | Upstream `UPSTREAM_*` static API keys | `auth` | `0600`, gitignored (template: `auth.env.example`) |
-| `config.json` | Upstream slots (`upstreams`) and client routing rules (`clients`) | `gateway` & `auth` (`:ro`) | Gitignored (templates: `config.example.json` minimal, `config.full-example.json` all features) |
-| `config/codex/models.json` | Codex model catalog for `GET /v1/codex/models` | `gateway` (`:ro`) | Tracked in repo |
-| `config/pricing/*.json` | USD token pricing snapshots (`gcp-global-standard.json`, `google-ai-studio-paid.json`) | `gateway` (`:ro`) | Tracked in repo |
+Start with [config.example.json](../../config.example.json) for one AI Studio client. For AI Platform, ChatGPT, fallback or multiple clients, copy [config.full-example.json](../../config.full-example.json) to `config.json`. Remove unused clients, routes and upstreams. Replace `your-gcp-project-id` if you use AI Platform.
 
-## 1. Environment Files
+| File | Purpose |
+| --- | --- |
+| [`.env`](../../.env.example) | Network, storage, timeouts and client keys |
+| [`auth.env`](../../auth.env.example) | Upstream API keys |
+| `config.json` | Upstreams, model access and routing |
+| [`config/codex/models.json`](../../config/codex/models.json) | Model catalog for Codex |
+| [`config/pricing/`](../../config/pricing/) | Price files for cost estimates |
+
+Restrict access to the key files with `chmod 600 .env auth.env`. Uncomment and fill in each key referenced by `config.json`. Missing keys and placeholder values prevent startup. See [Start and Update](operations.md#start-and-update) to apply changes.
+
+## Environment Variables
 
 ### .env
 
-```bash
-cp .env.example .env && chmod 600 .env
-```
-
-- `PORT` (`4000`), `BIND_IP` (`127.0.0.1`), and `USAGE_DATA_DIR` (defaults to the `bridge-usage` named volume; can be set to a host directory) configure host port binding and storage. Container-internal paths (`/app/config.json`, `/run/llm-bridge-auth/app.sock`, `/app/data/usage.sqlite`, etc.) are set in `compose*.yaml`.
-- `USAGE_TIMEZONE` (`UTC`), `CONNECT_TIMEOUT_MS` (`10000`), `IDLE_TIMEOUT_MS` (`600000`).
-- `CLIENT_KEY_*`: client Bearer keys referenced by `config.json` (at least 24 characters, unique per client). Keep upstream API keys in `auth.env` instead of `.env`.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BIND_IP` | `127.0.0.1` | Host address for the API |
+| `PORT` | `4000` | API port |
+| `USAGE_DATA_DIR` | `bridge-usage` volume | Host directory for usage data |
+| `USAGE_TIMEZONE` | `UTC` | Time zone for usage reports |
+| `CONNECT_TIMEOUT_MS` | `10000` | Upstream connection timeout in milliseconds |
+| `IDLE_TIMEOUT_MS` | `600000` | Upstream idle timeout in milliseconds |
+| `CLIENT_KEY_*` | — | Unique key per client, at least 24 characters |
 
 ### auth.env
 
-```bash
-cp auth.env.example auth.env && chmod 600 auth.env
-```
+Set one API key for each Google upstream. Its `auth.secret_env` field names the variable, such as `UPSTREAM_GOOGLE_AI_STUDIO_KEY_1`. ChatGPT uses [browser sign-in](operations.md#chatgpt-sign-in).
 
-- Stores upstream static API keys referenced by `config.json`'s `upstreams.<slot>.auth.secret_env` (such as `UPSTREAM_GOOGLE_AI_PLATFORM_KEY`, `UPSTREAM_GOOGLE_AI_STUDIO_KEY_1`, and `UPSTREAM_GOOGLE_AI_STUDIO_KEY_2`). `#` comment lines are supported in `.env` and `auth.env`.
-- OAuth tokens live in the `auth-credentials` volume under `slots/<slot>/session.json` (`0700` directory / `0600` file).
+## config.json
 
-## 2. Routing Configuration (config.json)
+Keep `"version": 1` and define at least one entry in both `upstreams` and `clients`. Unknown fields and duplicate JSON keys are rejected. The [Quick Start](../../README.md#quick-start) check validates the configuration and lists routes. Credentials are checked separately at startup.
 
-`config.json` is validated on startup; invalid schemas, unknown fields, or duplicate keys exit with an error. Every `api_key` upstream needs a real key in `auth.env` and every client a real key in `.env`; empty values and `replace-me` placeholders are rejected, so delete upstreams and clients you do not use. `config.example.json` is the minimal AI Studio setup; `config.full-example.json` shows AI Platform with MaaS models, fallback, ChatGPT OAuth, and multiple clients.
+### Upstreams
 
-- **`upstreams`** (read by `auth` and `gateway`):
-  - `ai-platform` (`vendor: "google"`, `auth.type: "api_key"`): requires GCP `project_id` and `embedding_location` (default `us-central1`).
-  - `ai-studio` (`vendor: "google"`, `auth.type: "api_key"`): Gemini Developer API slot (no `project_id` required).
-  - `siwc-responses` (`vendor: "openai"`, `auth.type: "oauth"`, `provider: "openai-siwc"`): supports `max_concurrency` (`1..16`), `max_body_bytes`, and `max_text_chars`.
-  - `visibility`: `"shared"` or `"personal"`.
-  - `billing`: `{ "mode": "payg" | "subscription" | "free", "pricing"?: "<profile>" }`. `pricing` loads `config/pricing/<profile>.json` when `mode` is `"payg"`.
+| `protocol` | `vendor` | Service | Settings |
+| --- | --- | --- | --- |
+| `ai-platform` | `google` | Google AI Platform for Gemini, MaaS and embeddings | `auth.type` = `api_key`, `auth.secret_env`, `project_id` and optional `embedding_location` (default `us-central1`) |
+| `ai-studio` | `google` | Google AI Studio for Gemini and embeddings | `auth.type` = `api_key` and `auth.secret_env` |
+| `siwc-responses` | `openai` | ChatGPT subscription | Set `auth` to `{"type":"oauth","provider":"openai-siwc","app":"chatgpt-oauth"}` |
 
-- **`clients`** (read by `gateway`):
-  - Maps each `client_id` (`key_env` in `.env`) to ordered rules using exact `models` (`publisher/model`) or `model_prefix` (for example `"chatgpt/"` with `strip_prefix: true`). Exact `models` match before `model_prefix`.
-  - **Personal upstreams**: Clients must set `allow_personal: true` to reference an upstream with `visibility: "personal"` (directly or as `fallback`).
-  - **Fallback**: `ai-platform` and `ai-studio` routes can name another Google slot (`ai-platform` or `ai-studio`) as `fallback`. Gemini requests (including Codex standalone search) and AI Studio embeddings retry once on the fallback before any output, on HTTP `401`/`403`/`429`; the request is rebuilt for the fallback backend, and thought signatures from the other backend fall back to placeholders. MaaS models are not retried. `siwc-responses` does not support `fallback`.
-  - **`search_model`**: Optional model for Codex standalone search (`POST /v1/alpha/search`). It must match a permitted Google route for that client.
-  - **`compat`**: Optional list of client compatibility layers. Omit it to let each layer detect its client per request (Codex is detected from its `originator` / `User-Agent` headers). `["codex"]` always enables the Codex layer for this client, and `[]` disables all layers. See [Codex compatibility](#codex-compatibility).
+- Set `visibility` to `shared` or `personal`. A `personal` upstream requires explicit permission on each client that uses it, including as a fallback.
+- Set `billing.mode` to `payg` (default), `subscription` or `free`. Only `payg` accepts `billing.pricing`, the price file name without `.json`.
+- For ChatGPT you can set `max_concurrency` (1–16), `max_body_bytes` and `max_text_chars`.
 
-Validate `config.json` at any time (add `-f compose.build.yaml` for local builds, or use `docker compose exec -T gateway node src/policy-cli.mjs` while running):
+### Clients and Routes
 
-```bash
-docker compose run --rm --no-deps --entrypoint node gateway src/policy-cli.mjs
-```
-
-## 3. Protocol Behavior
-
-Clients use only the public OpenAI interfaces, and each upstream receives only its own standard interface. The upstream interface depends on the route:
-
-| Route | Upstream interface |
+| Field | Purpose |
 | --- | --- |
-| `google/*` models on `ai-platform`, all models on `ai-studio` | Gemini `generateContent` / `streamGenerateContent` |
-| Other publishers on `ai-platform` (MaaS, for example `deepseek-ai/*`, `zai-org/*`) | OpenAI-compatible Chat Completions |
-| `siwc-responses` (for example `chatgpt/*`) | ChatGPT Responses |
+| `key_env` | Name of the client key variable in `.env` |
+| `routes` | Models and upstreams this client can use |
+| `label` | Name in logs and usage reports, defaults to the client ID |
+| `allow_personal` | Set to `true` to allow personal upstreams |
+| `search_model` | An allowed Gemini model for Codex web search |
+| `compat` | Optional override for [Codex detection](codex_config.md#codex-detection) |
 
-### Request validation
+Each route names an `upstream` and matches either `models` (exact IDs) or `model_prefix`. Exact matches take priority. Use `publisher/model` for Google models. For ChatGPT, set `"model_prefix": "chatgpt/"` and `"strip_prefix": true` so clients can request `chatgpt/<slug>`.
 
-- The gateway validates top-level fields, the `type` of every input item, tool and content part, and the sub-fields it reads.
-- Unknown fields return `400 unknown_parameter`, for example `client_metadata`, `extra_body`, or a top-level `reasoning_effort` in a Responses request.
-- Standard features that the upstream cannot honor return `400 unsupported_parameter`, for example `store: true`, `previous_response_id`, `conversation`, `background`, Chat `n > 1` and `logprobs`.
-- A value equal to the standard default is accepted and omitted: Chat `frequency_penalty` / `presence_penalty` of `0`, and `verbosity` / `text.verbosity` of `medium` on Gemini.
-- These fields are accepted and have no effect: `metadata`, `prompt_cache_key`, `prompt_cache_options`, `safety_identifier`, `service_tier`, `user`, `truncation`, `stream_options` (Responses).
-- Errors use the standard `{ "error": { "message", "type", "param", "code" } }` object. Upstream errors are converted to that shape, and the HTTP status and `Retry-After` are passed through.
+For Gemini and embeddings, `fallback` can name a second Google upstream that supports the model. The gateway retries once on HTTP `401`, `403` or `429` before output starts. For AI Studio embeddings, use another AI Studio upstream. MaaS and ChatGPT requests stay on the selected upstream.
 
-### Gemini (Chat Completions and Responses)
+## Models and Requests
 
-- **Reasoning**: `reasoning.effort` / `reasoning_effort` maps to the Gemini thinking level (`minimal`/`low` → low, `medium` → medium, `high` → high, `xhigh`/`max` → the highest level the model supports). `none` turns thinking off when the model allows it and returns 400 otherwise.
-- **Thought summaries**: With Responses `reasoning.summary` (other than `none`), summaries are returned as `reasoning` items. Chat Completions has no standard field for them, so they are not returned there.
-- **Thought signatures**: Gemini needs its signatures back on the next turn. Responses returns them in `reasoning` items (`encrypted_content`), and Chat Completions seals them in `tool_calls[].id`. Both are encrypted and bound to the client key, model and backend, so send history back unchanged. When a signature cannot be restored (a new client key or model, or a backend switch), the gateway sends a placeholder signature: the request succeeds, and that turn loses its reasoning context.
-- **Tools**:
+- Check `GET /v1/models` for available models. A model outside the client's routes returns `403 model_not_allowed`.
+- Use standard OpenAI fields. For Gemini and MaaS, unknown parameters return `400 unknown_parameter`. Unsupported options return `400 unsupported_parameter`. Examples include `store: true`, `previous_response_id`, `background: true` and Chat Completions `n > 1`.
+- Send the conversation history with each turn. Preserve `reasoning` items and tool call IDs exactly. Changing the client key or model can interrupt reasoning across turns.
 
-| Tool | Gemini | Returned as |
-| --- | --- | --- |
-| `function`, `namespace` | Function declarations | `function_call` / `tool_calls` |
-| `custom` | Function with one `input` string argument | `custom_tool_call` |
-| `tool_search` (`execution: "client"`), `shell` (local), `apply_patch` | Functions with fixed parameters | `tool_search_call` / `shell_call` / `apply_patch_call` |
-| `web_search` (Responses), `web_search_options` (Chat) | Google Search | `web_search_call` and `url_citation` annotations |
-| `code_interpreter` | Code execution | `code_interpreter_call` |
-| Server-side `tool_search`, container `shell`, `file_search`, `mcp`, `image_generation`, `computer` | — | `400 unsupported_parameter` |
+### Gemini
 
-- **`tool_choice`**: `required` and a named function force a function call. Gemini cannot be forced to run Google Search or code execution, so `tool_choice` values that require only built-in tools return 400.
-- **`parallel_tool_calls: false`**: The gateway delivers at most one function call per response and asks the model to call tools one at a time.
-- **`max_tool_calls`**: Returns 400 when built-in tools are available, because Google runs them without a configurable limit.
-- **Penalties**: Gemini 4 rejects non-zero `frequency_penalty` / `presence_penalty` ("Penalty is not enabled for this model"); `0` is omitted.
-- **Other finish reasons** (for example `MALFORMED_FUNCTION_CALL`): Chat returns `502` (or the in-stream error below), and Responses returns `response.failed`.
+- Set `reasoning.effort` in Responses or `reasoning_effort` in Chat Completions to `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Use `none` only on models that support disabling reasoning.
+- For reasoning summaries, use Responses with `reasoning.summary` set to `auto`, `concise` or `detailed`.
+- Omit `verbosity` or `text.verbosity`, or set it to `medium`. For Gemini 4, omit `frequency_penalty` and `presence_penalty` or set both to `0`.
 
-### Chat Completions (`POST /v1/chat/completions`)
+| Tools | Availability |
+| --- | --- |
+| `function`, `custom` | Both APIs |
+| `web_search` (Responses), `web_search_options` (Chat Completions) | Google Search with citations |
+| `namespace`, client-side `tool_search`, local `shell`, `apply_patch`, `code_interpreter` | Responses |
+| Server-side `tool_search`, container `shell`, `file_search`, `mcp`, `image_generation`, `computer` | Unsupported |
 
-- Responses contain only standard fields (no `reasoning_content` or `extra_content`). Citations use `message.annotations`, and usage arrives in a final chunk when `stream_options.include_usage` is set.
-- If a stream fails after it started, the gateway sends `data: {"error": {...}}` and ends the stream without `[DONE]`. The OpenAI SDKs raise this as an API error.
-- **ChatGPT** (`siwc-responses`): translated to ChatGPT Responses. `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop` and `seed` return `400 unsupported_parameter`. Reasoning state for tool-call turns is kept in `tool_calls[].id`.
-- **MaaS**: validated, then the original bytes (and compression, up to 64 MiB) are forwarded, and the upstream response is returned unchanged.
+Use `tool_choice` to require a function and `parallel_tool_calls: false` to limit each reply to one function call. Web search and code execution cannot be forced and do not support `max_tool_calls`.
 
-### Responses (`POST /v1/responses`)
+### DeepSeek and GLM (AI Platform MaaS)
 
-- **Gemini**: full Responses mapping, including `configuration_update` and `additional_tools` input items. `compaction` items return 400.
-- **MaaS**: translated to standard Chat Completions. `custom` tools map to Chat custom tools, `allowed_tools` to Chat `allowed_tools`, and `text.verbosity` to `verbosity`. Client-executed `tool_search`, `shell` and `apply_patch` become functions, as on Gemini. Earlier `reasoning`, `web_search_call` and `code_interpreter_call` items in the history are ignored, and `code_interpreter` returns 400. Upstream support is partial: DeepSeek accepts only a custom tool named `apply_patch`, GLM accepts no custom tools, and neither accepts `allowed_tools`. These cases return the upstream's 400.
-- **ChatGPT**: native passthrough with prefix stripping (for example `chatgpt/gpt-5.2-codex` → `gpt-5.2-codex`). `auth` checks the payload against an allowlist.
+In Responses, DeepSeek accepts only `apply_patch` as a custom tool. GLM accepts no custom tools. Neither supports `allowed_tools` or `code_interpreter`.
 
-### Codex compatibility
+### ChatGPT
 
-Codex sends a few non-standard things, which the Codex compatibility layer handles. The layer applies only to requests from Codex, identified by an `originator` header of `codex` or `codex_*` / `codex-*` (for example `codex_exec`, `codex_cli_rs`, `codex-tui`), or by the same name at the start of the `User-Agent`. A client's `compat` setting overrides detection (see above). The layer:
+- Chat Completions rejects `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed` and nonzero `frequency_penalty` or `presence_penalty`.
+- Responses accepts only `model`, `input`, `instructions`, `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning`, `text`, `include`, `prompt_cache_key`, `store: false` and `stream`.
 
-- removes the top-level `client_metadata` field;
-- serves `GET /v1/codex/models` and `POST /v1/alpha/search` (other requests get `404`);
-- sends Codex's `apply_patch` custom tool to GLM as a function, because GLM accepts no custom tools.
+### Embeddings
 
-Requests that are not detected stay strict: `client_metadata` returns 400. The request log records the applied layers in a `compat` field.
+Send one nonempty string or an array of 1–32 nonempty strings in `input`. Optional fields include `dimensions` and `encoding_format` (`float` or `base64`).
 
-### Embeddings (`POST /v1/embeddings`, alias `/v1/embedding`)
+| Service | Models |
+| --- | --- |
+| AI Platform | `google/gemini-embedding-001`, `google/text-embedding-005`, `google/text-multilingual-embedding-002` |
+| AI Studio | `google/gemini-embedding-001`, `google/gemini-embedding-2` |
 
-Supports `1–32` strings, `dimensions`, and `float`/`base64` output. AI Platform serves `google/gemini-embedding-001`, `text-embedding-005`, and `text-multilingual-embedding-002`; AI Studio serves `google/gemini-embedding-001` and `google/gemini-embedding-2`.
+## Usage and Pricing
 
-## 4. Usage and Pricing
+`GET /v1/usage` shows the current client's usage. Filter by one period with `?date=YYYY-MM-DD`, `?month=YYYY-MM` or `?hour=YYYY-MM-DDTHH`. Rotating the key preserves usage history if the client ID stays the same.
 
-- **SQLite tracking**: `gateway` aggregates hourly usage in `usage_buckets` by `(client_id, hour_utc, upstream, route, model)`. Rotating a client's `CLIENT_KEY_*` preserves history under the same `client_id`.
-- **Client API (`GET /v1/usage`)**: Returns a client's own `totals`, `daily`, `hourly`, `models`, and `routes` (`?date=YYYY-MM-DD`, `?month=YYYY-MM`, `?hour=YYYY-MM-DDTHH`) without exposing internal `upstream` names.
-- **Pricing snapshots**:
-  - `config/pricing/gcp-global-standard.json`: Google AI Platform Global Standard PAYG token rates (Gemini 4, DeepSeek, GLM, Gemini Embeddings).
-  - `config/pricing/google-ai-studio-paid.json`: Google AI Studio Paid Tier token rates (Gemini 4 and Gemini Embeddings). For Free Tier keys, set `"billing": { "mode": "free" }` on that upstream slot in `config.json`.
-  - Both files are static snapshots mounted read-only and can be edited directly without recreating containers.
-- **Cost CLI (`gateway/src/usage-cli.mjs`)**: Breaks down `payg`, `subscription`, and `free` usage separately, including only `payg` rows in USD totals:
+The examples use `gcp-global-standard.json` for AI Platform and `google-ai-studio-paid.json` for paid AI Studio keys. Price changes apply to the next report without restarting. For a free AI Studio key, set `"billing": {"mode":"free"}` on its upstream.
+
+Run these commands on the host for cost estimates. The report separates `payg`, `subscription` and `free` usage. Only `payg` counts toward the USD total.
 
 ```bash
 docker compose exec -T gateway node src/usage-cli.mjs --cost

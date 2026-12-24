@@ -1,6 +1,5 @@
-# Replace api.example.com, certificate paths and upstream IP before installing.
-# 192.0.2.10 is a documentation-only IP; use the gateway address reachable by Nginx.
-# Clients supply a CLIENT_KEY_* through Authorization; do not hardcode keys here.
+# Replace api.example.com, the certificate paths and 192.0.2.10:4000 before use.
+# Use the gateway address reachable by Nginx. Keep client keys out of this file.
 log_format llm_bridge_json escape=json
     '{"time":"$time_iso8601","request_id":"$request_id",'
     '"bridge_request_id":"$upstream_http_x_request_id",'
