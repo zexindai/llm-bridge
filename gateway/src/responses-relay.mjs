@@ -100,7 +100,7 @@ export async function relayResponses(req, res, config, {
     if (typeof requested.model !== 'string' || !requested.model.length) throw new ResponsesError('model is required.', 'model');
 
     const routeMatch = policy.resolve(client.clientId, requested.model);
-    if (!routeMatch) throw policy.deniedModelError(requested.model);
+    if (!routeMatch) throw policy.deniedModelError(client.clientId, requested.model);
     setModel(routeMatch.canonicalModel);
     if (Object.hasOwn(embeddingModels, routeMatch.canonicalModel)) {
       throw new ResponsesError('Use /v1/embeddings for embedding models.', 'model', 'model_not_allowed', 403);

@@ -260,23 +260,22 @@ test('policy-cli.mjs and loadConfig handle unified config.json cleanly and rejec
   }
 });
 
-test('retired_models validates its map and refuses models that clients still route', () => {
-  const load = retired => loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: { ...TEST_ROUTES, retired_models: retired }, codexModels: TEST_CODEX });
-  const cfg = load({ 'google/gemini-4-carbon': 'google/gemini-4-argon' });
-  assert.equal(cfg.retiredModels.get('google/gemini-4-carbon'), 'google/gemini-4-argon');
-  assert.equal(loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: TEST_ROUTES, codexModels: TEST_CODEX }).retiredModels.size, 0);
-
-  assert.throws(() => load([]), /retired_models must be an object/);
-  assert.throws(() => load({ 'Bad Model': 'google/gemini-4-argon' }), /must be a model ID/);
-  assert.throws(() => load({ 'google/gemini-4-carbon': 3 }), /must be a model ID/);
-  assert.throws(() => load({ 'google/gemini-4-carbon': 'google/gemini-4-carbon' }), /different model/);
-  assert.throws(() => load({ 'google/a': 'google/b', 'google/b': 'google/c' }), /names another retired model/);
-  assert.throws(() => load({ 'google/gemini-4-hydrogen': 'google/gemini-4-argon' }), /client "selfuse" still routes retired model "google\/gemini-4-hydrogen"/);
-
+test('denied models return model_not_found listing the models the key can request', () => {
+  const cfg = loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes: TEST_ROUTES, codexModels: TEST_CODEX });
+  assert.throws(
+    () => loadConfig(validEnv, { config: { ...TEST_UPSTREAMS, clients: TEST_ROUTES.clients, retired_models: {} }, codexModels: TEST_CODEX }),
+    /retired_models/
+  );
   const policy = createPolicy(cfg);
-  const retired = policy.deniedModelError('google/gemini-4-carbon');
-  assert.deepEqual([retired.status, retired.code, retired.param, retired.message],
-    [404, 'model_not_found', 'model', 'The model google/gemini-4-carbon has been retired. Use google/gemini-4-argon instead.']);
-  const denied = policy.deniedModelError('google/unknown');
-  assert.deepEqual([denied.status, denied.code], [403, 'model_not_allowed']);
+
+  const selfuse = policy.deniedModelError('selfuse', 'google/gemini-4-carbon');
+  assert.deepEqual([selfuse.status, selfuse.code, selfuse.param], [404, 'model_not_found', 'model']);
+  assert.equal(selfuse.message, 'The model google/gemini-4-carbon is not available for this key. Available models: '
+    + 'google/gemini-4-argon, google/gemini-4-hydrogen, deepseek-ai/deepseek-v4.1-flash-1017-maas, '
+    + 'google/gemini-embedding-001, google/gemini-embedding-2, chatgpt/*.');
+
+  assert.equal(policy.deniedModelError('shared', 'google/gemini-4-hydrogen').message,
+    'The model google/gemini-4-hydrogen is not available for this key. Available models: google/gemini-4-argon.');
+  assert.equal(policy.deniedModelError('shared', 'x'.repeat(500)).message,
+    'The requested model is not available for this key. Available models: google/gemini-4-argon.');
 });

@@ -65,19 +65,9 @@
 
 Gemini 和向量模型可用 `fallback` 指定另一个支持该模型的 Google 上游。开始输出前遇到 HTTP `401`、`403` 或 `429` 时，网关会在备用上游重试一次。AI Studio 向量请求的备用上游也需使用 AI Studio。MaaS 和 ChatGPT 请求不切换上游。
 
-### 停用模型
-
-替换模型时，先从所有客户端的路由中删除旧模型，再在顶层可选字段 `retired_models` 中写明替代模型：
-
-```json
-"retired_models": { "google/gemini-4-hydrogen": "google/gemini-helium" }
-```
-
-请求已停用的模型会返回 `404 model_not_found`，提示中会写明替代模型。如果仍有客户端的路由包含已停用的模型，网关无法启动。
-
 ## 模型与请求
 
-- 通过 `GET /v1/models` 查看可用模型。请求未获授权的模型会返回 `403 model_not_allowed`；请求[已停用的模型](#停用模型)会返回 `404 model_not_found`。
+- 通过 `GET /v1/models` 查看可用模型。请求未获授权的模型会返回 `404 model_not_found`，提示中会列出该密钥可用的模型。
 - 使用 OpenAI 标准字段。在 Gemini 和 MaaS 请求中，未知参数返回 `400 unknown_parameter`。不支持的选项会返回 `400 unsupported_parameter`，例如 `store: true`、`previous_response_id`、`background: true` 或 Chat Completions 的 `n > 1`。
 - 每轮请求都要带上对话历史，原样保留 `reasoning` 项和工具调用 ID。更换客户端密钥或模型可能导致推理上下文中断。
 

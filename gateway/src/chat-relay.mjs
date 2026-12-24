@@ -87,7 +87,7 @@ export async function relayChat(req, res, config, {
     const routeMatch = policy.resolve(client.clientId, chat?.model);
     if (!routeMatch) {
       if (typeof chat?.model !== 'string' || !chat.model.length) return fail(400, 'invalid_request', 'model');
-      const denied = policy.deniedModelError(chat.model);
+      const denied = policy.deniedModelError(client.clientId, chat.model);
       return fail(denied.status, denied.code, denied.param, denied.message);
     }
     setModel(routeMatch.canonicalModel);

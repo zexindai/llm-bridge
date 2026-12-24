@@ -65,19 +65,9 @@ Each route names an `upstream` and matches either `models` (exact IDs) or `model
 
 For Gemini and embeddings, `fallback` can name a second Google upstream that supports the model. The gateway retries once on HTTP `401`, `403` or `429` before output starts. For AI Studio embeddings, use another AI Studio upstream. MaaS and ChatGPT requests stay on the selected upstream.
 
-### Retired Models
-
-To replace a model, remove it from every client's routes and map it to its replacement in the optional top-level `retired_models`:
-
-```json
-"retired_models": { "google/gemini-4-hydrogen": "google/gemini-helium" }
-```
-
-Requests for a retired model return `404 model_not_found` with a message naming the replacement. A retired model that any client still routes prevents startup.
-
 ## Models and Requests
 
-- Check `GET /v1/models` for available models. A model outside the client's routes returns `403 model_not_allowed`, or `404 model_not_found` if it is [retired](#retired-models).
+- Check `GET /v1/models` for available models. A model outside the client's routes returns `404 model_not_found`, and the message lists the models the key can request.
 - Use standard OpenAI fields. For Gemini and MaaS, unknown parameters return `400 unknown_parameter`. Unsupported options return `400 unsupported_parameter`. Examples include `store: true`, `previous_response_id`, `background: true` and Chat Completions `n > 1`.
 - Send the conversation history with each turn. Preserve `reasoning` items and tool call IDs exactly. Changing the client key or model can interrupt reasoning across turns.
 

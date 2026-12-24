@@ -82,13 +82,17 @@ export function createPolicy(config) {
     return null;
   }
 
-  // The error for a model this client cannot use; a retired model names its replacement.
-  function deniedModelError(requestedModel) {
-    const replacement = typeof requestedModel === 'string' ? config.retiredModels?.get(requestedModel) : undefined;
-    if (replacement) {
-      return new ResponsesError(`The model ${requestedModel} has been retired. Use ${replacement} instead.`, 'model', 'model_not_found', 404);
-    }
-    return new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
+  // The error for a model this client cannot use, listing what the key can request instead.
+  function deniedModelError(clientId, requestedModel) {
+    const entry = clientIndex.get(clientId);
+    const available = entry
+      ? [...entry.staticModels.map(item => item.model), ...entry.prefixes.map(({ rule }) => `${rule.modelPrefix}*`)]
+      : [];
+    const name = typeof requestedModel === 'string' && SAFE_REQUESTED_MODEL_RE.test(requestedModel)
+      ? `The model ${requestedModel}`
+      : 'The requested model';
+    const list = available.length ? ` Available models: ${available.join(', ')}.` : '';
+    return new ResponsesError(`${name} is not available for this key.${list}`, 'model', 'model_not_found', 404);
   }
 
   function staticModelsForClient(clientId) {

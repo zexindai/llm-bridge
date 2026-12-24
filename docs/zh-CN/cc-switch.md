@@ -17,4 +17,4 @@
 - **API Key** 填 `.env` 中的客户端密钥。
 - **实际请求模型**填 `GET /v1/models` 返回的模型 ID，例如 `google/gemini-helium` 或 `chatgpt/<slug>`。
 
-若请求返回 `403 model_not_allowed`，请检查该客户端的[模型路由](configuration.md#客户端与路由)。
+若请求返回 `404 model_not_found`，请检查该客户端的[模型路由](configuration.md#客户端与路由)。
