@@ -1,5 +1,5 @@
 import { compatNames } from './compat/index.mjs';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { validateHeaderValue } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,6 @@ export const PRICING_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const PROJECT_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const EMBEDDING_LOCATION_RE = /^[a-z]+-[a-z]+[1-9]\d*$/;
 const PLACEHOLDER_RE = /change.?me|replace.?me|your[_-]|placeholder/i;
-const ENV_FILE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_UPSTREAM_SLOTS = new Set(['none', 'legacy-gcp']);
 const MAX_JSON_DEPTH = 128;
 
@@ -137,54 +136,6 @@ function checkIntRange(value, min, max, label) {
     throw new Error(`${label} must be an integer between ${min} and ${max}`);
   }
   return value;
-}
-
-/**
- * Parse a .env file strictly without mutating process.env.
- */
-export function loadEnvFile(path) {
-  const stat = statSync(path);
-  if (stat.isDirectory()) throw new Error(`${path} is a directory`);
-  const text = readFileSync(path, 'utf8');
-  const out = {};
-  const lines = text.split(/\r?\n/);
-  for (let idx = 0; idx < lines.length; idx++) {
-    let line = lines[idx].trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('export ')) line = line.slice('export '.length).trim();
-    const eq = line.indexOf('=');
-    if (eq <= 0) throw new Error(`${path}:${idx + 1}: expected KEY=VALUE`);
-    const key = line.slice(0, eq).trim();
-    if (!ENV_FILE_KEY_RE.test(key)) throw new Error(`${path}:${idx + 1}: invalid env key "${key}"`);
-    let val = line.slice(eq + 1).trim();
-    if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
-      val = val.slice(1, -1);
-    } else if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
-      val = unescapeDoubleQuoted(val.slice(1, -1), `${path}:${idx + 1}`);
-    } else if (val.startsWith("'") || val.startsWith('"')) {
-      throw new Error(`${path}:${idx + 1}: unterminated quoted value`);
-    } else {
-      const commentIdx = val.indexOf(' #');
-      if (commentIdx >= 0) val = val.slice(0, commentIdx).trim();
-    }
-    out[key] = val;
-  }
-  return out;
-}
-
-function unescapeDoubleQuoted(inner, ctx) {
-  let res = '';
-  for (let i = 0; i < inner.length; i++) {
-    if (inner[i] !== '\\') { res += inner[i]; continue; }
-    if (i + 1 >= inner.length) throw new Error(`${ctx}: unterminated escape sequence`);
-    const next = inner[++i];
-    if (next === 'n') res += '\n';
-    else if (next === 'r') res += '\r';
-    else if (next === 't') res += '\t';
-    else if (next === '\\' || next === '"') res += next;
-    else res += `\\${next}`;
-  }
-  return res;
 }
 
 function validateBilling(slot, raw) {
