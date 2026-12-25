@@ -107,12 +107,6 @@ func (c *Config) AllSecrets() []string {
 	return out
 }
 
-type rawConfig struct {
-	Version   *int                    `json:"version"`
-	Upstreams map[string]*rawUpstream `json:"upstreams"`
-	Clients   json.RawMessage         `json:"clients,omitempty"`
-}
-
 type rawUpstream struct {
 	Vendor            string      `json:"vendor"`
 	Protocol          string      `json:"protocol"`
@@ -302,19 +296,28 @@ func loadFromBytesWithSlot(data []byte, visibilityFilter, slotFilter string, env
 		envLookup = os.LookupEnv
 	}
 
-	var raw rawConfig
-	if err := DecodeStrictJSONObject(data, &raw); err != nil {
+	// auth owns only "version" and "upstreams"; other top-level keys (clients and any
+	// future gateway settings) belong to the gateway and are not interpreted here.
+	var top map[string]json.RawMessage
+	if err := DecodeStrictJSONObject(data, &top); err != nil {
 		return nil, err
 	}
-	if raw.Version == nil || *raw.Version != 1 {
+	var version int
+	if rawVersion, ok := top["version"]; !ok || json.Unmarshal(rawVersion, &version) != nil || version != 1 {
 		return nil, errors.New("config.json version must be 1")
 	}
-	if len(raw.Upstreams) == 0 {
+	var upstreams map[string]*rawUpstream
+	if rawUpstreams, ok := top["upstreams"]; ok {
+		if err := DecodeStrictJSONObject(rawUpstreams, &upstreams); err != nil {
+			return nil, fmt.Errorf("config.json upstreams: %w", err)
+		}
+	}
+	if len(upstreams) == 0 {
 		return nil, errors.New("config.json must define at least one upstream")
 	}
 
-	slotNames := make([]string, 0, len(raw.Upstreams))
-	for slot := range raw.Upstreams {
+	slotNames := make([]string, 0, len(upstreams))
+	for slot := range upstreams {
 		slotNames = append(slotNames, slot)
 	}
 	sort.Strings(slotNames)
@@ -324,7 +327,7 @@ func loadFromBytesWithSlot(data []byte, visibilityFilter, slotFilter string, env
 	secretSet := make(map[string]struct{})
 
 	for _, slot := range slotNames {
-		item := raw.Upstreams[slot]
+		item := upstreams[slot]
 		if item == nil {
 			return nil, fmt.Errorf("upstream %q must be an object", slot)
 		}

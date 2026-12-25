@@ -173,8 +173,8 @@ func TestStrictJSONAndSchemaRejections(t *testing.T) {
 			raw:  `{"version":1,"upstreams":{"s":{"vendor":"google","protocol":"ai-studio","auth":{"type":"api_key","\u0074ype":"api_key","secret_env":"KEY_1"},"visibility":"shared"}}}`,
 		},
 		{
-			name: "unknown field",
-			raw:  `{"version":1,"extra":true,"upstreams":{"s":{"vendor":"google","protocol":"ai-studio","auth":{"type":"api_key","secret_env":"KEY_1"},"visibility":"shared"}}}`,
+			name: "unknown upstream field",
+			raw:  `{"version":1,"upstreams":{"s":{"vendor":"google","protocol":"ai-studio","auth":{"type":"api_key","secret_env":"KEY_1"},"visibility":"shared","extra":true}}}`,
 		},
 		{
 			name: "trailing JSON document",
@@ -338,5 +338,29 @@ func TestUnifiedConfigWithClientsSection(t *testing.T) {
 	dupInClients := strings.Replace(unified, `"selfuse": {`, `"selfuse": {"key_env": "A", "key_env": "B",`, 1)
 	if _, err := LoadFromBytes([]byte(dupInClients), VisibilityAll, env); err == nil {
 		t.Fatal("expected duplicate key inside clients section to be rejected")
+	}
+}
+
+func TestTopLevelKeysOtherThanUpstreamsBelongToTheGateway(t *testing.T) {
+	env := mapLookup(map[string]string{"KEY_1": "valid-real-key-987654321"})
+	upstream := `"google-ai-studio-1": {"vendor": "google", "protocol": "ai-studio", "auth": {"type": "api_key", "secret_env": "KEY_1"}, "visibility": "shared"}`
+	ok := `{"version": 1, "future_gateway_setting": {"anything": [1, 2]}, "clients": {}, "upstreams": {` + upstream + `}}`
+	if _, err := LoadFromBytes([]byte(ok), VisibilityAll, env); err != nil {
+		t.Fatalf("unknown top-level keys must be ignored: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"unknown upstream field":  `{"version": 1, "upstreams": {"google-ai-studio-1": {"vendor": "google", "protocol": "ai-studio", "auth": {"type": "api_key", "secret_env": "KEY_1"}, "visibility": "shared", "bogus": 1}}}`,
+		"duplicate top-level key": `{"version": 1, "x": 1, "x": 2, "upstreams": {` + upstream + `}}`,
+		"missing version":         `{"upstreams": {` + upstream + `}}`,
+		"wrong version":           `{"version": 2, "upstreams": {` + upstream + `}}`,
+		"string version":          `{"version": "1", "upstreams": {` + upstream + `}}`,
+		"missing upstreams":       `{"version": 1}`,
+		"upstreams not an object": `{"version": 1, "upstreams": []}`,
+		"root not an object":      `[]`,
+		"trailing data":           `{"version": 1, "upstreams": {` + upstream + `}} {}`,
+	} {
+		if _, err := LoadFromBytes([]byte(doc), VisibilityAll, env); err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
 	}
 }
