@@ -1,5 +1,6 @@
 import { pipeline } from 'node:stream';
 import { readChatBody } from './chat-body.mjs';
+import { checkUpstreamHeaders, jsonEgressHeaders } from './shared/upstream.mjs';
 import { reasoningFields, reasoningObserver, requestShape } from './reasoning-diagnostics.mjs';
 import { usageObserver } from './usage-observer.mjs';
 import { embeddingModels } from './embeddings.mjs';
@@ -24,16 +25,6 @@ const hopHeaders = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'p
 function selectHeaders(headers, names) {
   const excluded = new Set([...hopHeaders, ...(headers.connection ?? '').toLowerCase().split(',').map(s => s.trim())]);
   return Object.fromEntries(names.filter(name => headers[name] !== undefined && !excluded.has(name)).map(name => [name, headers[name]]));
-}
-
-function checkUpstreamHeaders(response) {
-  const connectionNames = (response.headers.connection ?? '').toLowerCase().split(',').map(s => s.trim());
-  if (response.statusCode < 200 || response.statusCode > 599 || (response.statusCode >= 300 && response.statusCode < 400)
-      || connectionNames.some(name => ['content-type', 'content-encoding'].includes(name))
-      || (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
-    throw new ResponsesError('Unsupported upstream response.', null, 'upstream_protocol_error', 502);
-  }
-  return connectionNames;
 }
 
 export async function relayChat(req, res, config, {
@@ -112,13 +103,7 @@ export async function relayChat(req, res, config, {
       const response = await new Promise((resolve, reject) => {
         rejectPending = reject;
         transport = authTransport.openEgress(routeMatch.upstreamSlot, '/v1/responses', {
-          headers: {
-            'content-type': 'application/json',
-            'content-length': String(payloadBytes.length),
-            'accept-encoding': 'identity',
-            accept: clientStream ? 'text/event-stream' : 'application/json',
-            ...(requestId ? { 'x-request-id': requestId } : {}),
-          },
+          headers: jsonEgressHeaders(payloadBytes, { stream: clientStream, requestId }),
           write: target => target.end(payloadBytes),
           mark,
           onError: err => {

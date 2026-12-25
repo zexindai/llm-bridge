@@ -1,4 +1,5 @@
 import { createMaasChatTransport } from './openai-chat/transport.mjs';
+import { checkUpstreamHeaders, jsonEgressHeaders } from './shared/upstream.mjs';
 import { readBody, parseJSON } from './shared/body.mjs';
 import { chatEvents, writeEvents } from './shared/sse.mjs';
 import { embeddingModels } from './embeddings.mjs';
@@ -13,16 +14,6 @@ import { GeminiResponsesStream, fromGeminiResponse } from './gemini/to-responses
 import { createGeminiTransport, isGeminiNativeRoute } from './gemini/transport.mjs';
 import { geminiUsage } from './gemini/usage.mjs';
 import { json, object, redact } from './utils.mjs';
-
-function checkUpstreamHeaders(response) {
-  const connectionNames = (response.headers.connection ?? '').toLowerCase().split(',').map(name => name.trim());
-  if (response.statusCode < 200 || response.statusCode > 599 || (response.statusCode >= 300 && response.statusCode < 400)
-      || connectionNames.some(name => ['content-type', 'content-encoding'].includes(name))
-      || (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
-    throw new ResponsesError('Unsupported upstream response.', null, 'upstream_protocol_error', 502);
-  }
-  return connectionNames;
-}
 
 export async function relayResponses(req, res, config, {
   client,
@@ -127,13 +118,7 @@ export async function relayResponses(req, res, config, {
       const response = await new Promise((resolve, reject) => {
         rejectPending = reject;
         activeTransport = authTransport.openEgress(routeMatch.upstreamSlot, '/v1/responses', {
-          headers: {
-            'content-type': 'application/json',
-            'content-length': String(payloadBytes.length),
-            'accept-encoding': 'identity',
-            accept: clientStream ? 'text/event-stream' : 'application/json',
-            ...(requestId ? { 'x-request-id': requestId } : {}),
-          },
+          headers: jsonEgressHeaders(payloadBytes, { stream: clientStream, requestId }),
           write: target => target.end(payloadBytes),
           mark,
           onError: err => {
@@ -301,13 +286,7 @@ export async function relayResponses(req, res, config, {
     setUpstream?.(routeMatch.upstreamSlot);
 
     const bytes = Buffer.from(JSON.stringify(chat));
-    const headers = {
-      'content-type': 'application/json',
-      'content-length': String(bytes.length),
-      'accept-encoding': 'identity',
-      accept: chat.stream ? 'text/event-stream' : 'application/json',
-      ...(requestId ? { 'x-request-id': requestId } : {}),
-    };
+    const headers = jsonEgressHeaders(bytes, { stream: chat.stream, requestId });
 
     const response = await new Promise((resolve, reject) => {
       rejectPending = reject;

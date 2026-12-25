@@ -1,3 +1,5 @@
+import { jsonEgressHeaders } from '../shared/upstream.mjs';
+
 const isGoogleProtocol = protocol => protocol === 'ai-platform' || protocol === 'ai-studio';
 
 export function isGeminiNativeRoute(routeMatch) {
@@ -34,13 +36,7 @@ export function createGeminiTransport(authTransport, { routeMatch, requestId, ma
     function dispatch(slot, protocol, built, retry) {
       if (stopped) return;
       const bytes = Buffer.from(JSON.stringify(built.request));
-      const headers = {
-        'content-type': 'application/json',
-        'content-length': String(bytes.length),
-        'accept-encoding': 'identity',
-        accept: stream ? 'text/event-stream' : 'application/json',
-        ...(requestId ? { 'x-request-id': requestId } : {}),
-      };
+      const headers = jsonEgressHeaders(bytes, { stream, requestId });
       activeHandle = authTransport.openEgress(slot, upstreamPath, {
         headers,
         write: target => target.end(bytes),
