@@ -426,3 +426,15 @@ test('model capability warnings and effective fallback match runtime routing', (
   assert.equal(policy.resolve('shared', embedding).fallbackSlot, studio);
   assert.equal(policy.resolve('shared', studioOnly).fallback, null);
 });
+
+test('only SIWC accepts a bounded optional catalog TTL and the default keeps live checks', () => {
+  const load = (seconds, slot = 'chatgpt-personal') => {
+    const upstreams = structuredClone(TEST_UPSTREAMS);
+    if (seconds !== undefined) upstreams.upstreams[slot].catalog_ttl_seconds = seconds;
+    return loadConfig(validEnv, { upstreams, routes: TEST_ROUTES, codexModels: TEST_CODEX }).upstreams.get(slot);
+  };
+  assert.equal(load().catalogTTLSeconds, 0);
+  for (const n of [0, 10, 60]) assert.equal(load(n).catalogTTLSeconds, n);
+  for (const n of [-1, 0.1, 61, '1']) assert.throws(() => load(n), /catalog_ttl_seconds/);
+  assert.throws(() => load(5, 'google-ai-studio-1'), /siwc limits/);
+});

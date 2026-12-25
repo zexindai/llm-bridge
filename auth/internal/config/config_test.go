@@ -364,3 +364,23 @@ func TestTopLevelKeysOtherThanUpstreamsBelongToTheGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogTTL(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+		want  int
+	}{
+		{"0", true, 0}, {"10", true, 10}, {"60", true, 60}, {"-1", false, 0}, {"61", false, 0}, {"1.5", false, 0},
+	} {
+		doc := strings.Replace(validFullConfig, `"max_concurrency": 6`, `"catalog_ttl_seconds": `+tc.raw, 1)
+		cfg, err := LoadFromBytes([]byte(doc), VisibilityPersonal, nil)
+		if (err == nil) != tc.valid || (err == nil && cfg.Upstreams["chatgpt-personal"].CatalogTTLSeconds != tc.want) {
+			t.Errorf("TTL %s: %v", tc.raw, err)
+		}
+	}
+	doc := strings.Replace(validFullConfig, `"protocol": "ai-studio"`, `"protocol":"ai-studio","catalog_ttl_seconds":5`, 1)
+	if _, err := LoadFromBytes([]byte(doc), VisibilityPersonal, nil); err == nil {
+		t.Fatal("accepted TTL on Google upstream")
+	}
+}

@@ -172,7 +172,7 @@ function validateUpstreamsMap(rawUpstreams) {
     if (!plainObject(item)) throw new Error(`upstream "${slot}" must be an object`);
     assertAllowedKeys(item, new Set([
       'vendor', 'protocol', 'auth', 'project_id', 'embedding_location',
-      'visibility', 'billing', 'max_concurrency', 'max_body_bytes', 'max_text_chars',
+      'visibility', 'billing', 'max_concurrency', 'max_body_bytes', 'max_text_chars', 'catalog_ttl_seconds',
     ]), `upstream "${slot}"`);
     if (!['shared', 'personal'].includes(item.visibility)) {
       throw new Error(`upstream "${slot}" visibility must be shared or personal`);
@@ -189,7 +189,7 @@ function validateUpstreamsMap(rawUpstreams) {
       if (typeof item.auth.secret_env !== 'string' || !ENV_NAME_RE.test(item.auth.secret_env)) {
         throw new Error(`upstream "${slot}" requires valid uppercase auth.secret_env`);
       }
-      if (item.max_concurrency !== undefined || item.max_body_bytes !== undefined || item.max_text_chars !== undefined) {
+      if (item.max_concurrency !== undefined || item.max_body_bytes !== undefined || item.max_text_chars !== undefined || item.catalog_ttl_seconds !== undefined) {
         throw new Error(`upstream "${slot}" does not accept siwc limits`);
       }
       if (typeof item.project_id !== 'string' || !PROJECT_ID_RE.test(item.project_id) || item.project_id.length > 128) {
@@ -214,7 +214,7 @@ function validateUpstreamsMap(rawUpstreams) {
       if (item.project_id !== undefined || item.embedding_location !== undefined) {
         throw new Error(`upstream "${slot}" ai-studio cannot set project_id or embedding_location`);
       }
-      if (item.max_concurrency !== undefined || item.max_body_bytes !== undefined || item.max_text_chars !== undefined) {
+      if (item.max_concurrency !== undefined || item.max_body_bytes !== undefined || item.max_text_chars !== undefined || item.catalog_ttl_seconds !== undefined) {
         throw new Error(`upstream "${slot}" does not accept siwc limits`);
       }
       entry = {
@@ -239,6 +239,8 @@ function validateUpstreamsMap(rawUpstreams) {
         slot, vendor: item.vendor, protocol: item.protocol, visibility: item.visibility, billing,
         auth: Object.freeze({ type: 'oauth', provider: item.auth.provider, app: item.auth.app }),
         maxConcurrency, maxBodyBytes, maxTextChars,
+        catalogTTLSeconds: item.catalog_ttl_seconds === undefined ? 0
+          : checkIntRange(item.catalog_ttl_seconds, 0, 60, `upstream "${slot}" catalog_ttl_seconds`),
       };
     } else {
       throw new Error(`upstream "${slot}" has unsupported protocol "${item.protocol}"`);

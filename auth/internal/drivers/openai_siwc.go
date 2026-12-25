@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -155,6 +156,7 @@ func (g *concurrencyGate) ReleaseAdmin() {
 }
 
 type openAISIWCDriver struct {
+	catalog     modelCatalog
 	upstream    *config.Upstream
 	store       *store.Store
 	gate        *concurrencyGate
@@ -234,6 +236,7 @@ func (d *openAISIWCDriver) AdminRefresh(ctx context.Context) (any, error) {
 		return nil, oidc.NewFailure("busy")
 	}
 	defer d.gate.ReleaseAdmin()
+	defer d.catalog.invalidate()
 	return d.store.AdminRefresh(ctx)
 }
 
@@ -242,6 +245,7 @@ func (d *openAISIWCDriver) AdminRevoke(ctx context.Context) (any, error) {
 		return nil, oidc.NewFailure("busy")
 	}
 	defer d.gate.ReleaseAdmin()
+	defer d.catalog.invalidate()
 	return d.store.Revoke(ctx, false)
 }
 
@@ -265,11 +269,12 @@ func MapSIWCError(err error, midStream bool) (string, int, string, string) {
 
 // ListModels returns visible models (visibility == "list") for the slot's account.
 func (d *openAISIWCDriver) ListModels(ctx context.Context) ([]ModelEntry, error) {
-	token, err := d.store.AccessToken(ctx)
+	token, transfer, err := d.store.AccessTokenWithTransfer(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return d.listModelsWithToken(ctx, token)
+	models, _, err := d.lookupCatalog(ctx, token, transfer, "")
+	return slices.Clone(models), err
 }
 
 func (d *openAISIWCDriver) listModelsWithToken(ctx context.Context, accessToken string) ([]ModelEntry, error) {
@@ -355,11 +360,11 @@ func (d *openAISIWCDriver) Probe(ctx context.Context, slug string) error {
 		"store":  false,
 		"stream": true,
 	}
-	token, err := d.store.AccessToken(ctx)
+	token, transfer, err := d.store.AccessTokenWithTransfer(ctx)
 	if err != nil {
 		return err
 	}
-	models, err := d.listModelsWithToken(ctx, token)
+	models, _, err := d.lookupCatalog(ctx, token, transfer, "")
 	if err != nil {
 		return err
 	}
@@ -443,7 +448,9 @@ func (d *openAISIWCDriver) ServeEgress(w http.ResponseWriter, r *http.Request, u
 	}
 	defer d.gate.ReleaseInference()
 
-	token, err := d.store.AccessToken(r.Context())
+	started := time.Now()
+	token, transfer, err := d.store.AccessTokenWithTransfer(r.Context())
+	w.Header().Set("X-Bridge-Token-Ms", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -453,7 +460,10 @@ func (d *openAISIWCDriver) ServeEgress(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 
-	models, err := d.listModelsWithToken(r.Context(), token)
+	started = time.Now()
+	models, source, err := d.lookupCatalog(r.Context(), token, transfer, validated.Model)
+	w.Header().Set("X-Bridge-Catalog-Ms", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
+	w.Header().Set("X-Bridge-Catalog", source)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -468,7 +478,9 @@ func (d *openAISIWCDriver) ServeEgress(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 
+	started = time.Now()
 	resp, upstreamID, err := d.openResponsesRequest(r.Context(), token, validated.UpstreamBody, true)
+	w.Header().Set("X-Bridge-Generation-Headers-Ms", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -823,6 +835,7 @@ func readLineLimited(r *bufio.Reader, maxBytes int) (string, error) {
 }
 
 func (d *openAISIWCDriver) recordAccountSignal(err error) {
+	d.catalog.invalidate()
 	code, ok := oidc.FailureCode(err)
 	if !ok {
 		return

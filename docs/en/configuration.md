@@ -50,6 +50,8 @@ Keep `"version": 1` and define at least one entry in both `upstreams` and `clien
 - Set `billing.mode` to `payg` (default), `subscription` or `free`. Only `payg` accepts `billing.pricing`, the price file name without `.json`.
 - For ChatGPT you can set `max_concurrency` (1–16), `max_body_bytes` and `max_text_chars`.
 
+Before generation, auth checks the subscription catalog separately from the gateway's display cache. Requests for the same slot, access token and pairing share a lookup while it is in progress. The optional `catalog_ttl_seconds` field on a `siwc-responses` upstream accepts integers from 0 to 60. The default of 0 keeps live checks. Set it to 10 to reuse positive results for up to ten seconds. A change to model visibility can take that long to reach auth. A missing model forces a fresh lookup. Failures never extend the cache. Refresh, revoke and a new pairing invalidate previous results. Upgrade both services before adding this field.
+
 ### Clients and Routes
 
 | Field | Purpose |

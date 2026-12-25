@@ -12,6 +12,7 @@ export function createRequestContext(req, res, {
   let fallback;
   let actualUpstream = null;
   let upstreamRequestId = null;
+  let catalogSource;
   // Each upstream reports cumulative usage. A later report replaces only its own slot.
   const usageBySlot = new Map();
   const setUsage = value => {
@@ -58,6 +59,7 @@ export function createRequestContext(req, res, {
       ...(compatLayers?.length ? { compat: compatLayers } : {}),
       duration_ms: Math.round(performance.now() - start),
       timings_ms: { ...timings },
+      ...(catalogSource ? { catalog_source: catalogSource } : {}),
       ...(fault ? { fault } : {}),
       ...(faultParam ? { fault_param: faultParam } : {}),
       ...(!res.writableFinished ? { interrupted: true } : {}),
@@ -100,10 +102,20 @@ export function createRequestContext(req, res, {
   res.once('finish', () => { stop(); record(); });
   res.once('close', () => { cancel(); queueMicrotask(record); });
 
-  function open(slot, path, headers, bytes) {
+  async function open(slot, path, headers, bytes) {
     signal.throwIfAborted();
     setUpstream(slot);
-    return authTransport.openEgress(slot, path, { signal, mark, headers, bytes });
+    const response = await authTransport.openEgress(slot, path, { signal, mark, headers, bytes });
+    if (path === '/v1/responses') {
+      // Only accept auth's internal duration fields. Never pass these headers to clients.
+      for (const stage of ['token', 'catalog', 'generation-headers']) {
+        const value = response.headers[`x-bridge-${stage}-ms`];
+        if (/^\d{1,9}$/.test(value)) timings[`auth_${stage.replace('-', '_')}`] = Number(value);
+      }
+      const source = response.headers['x-bridge-catalog'];
+      if (['miss', 'shared', 'hit'].includes(source)) catalogSource = source;
+    }
+    return response;
   }
   function postJSON(slot, path, body, stream = false) {
     const bytes = Buffer.from(JSON.stringify(body));

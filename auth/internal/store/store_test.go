@@ -153,12 +153,13 @@ func TestReadSyntheticLegacySessionJSONAndH8NonBlockingHealthz(t *testing.T) {
 	const workers = 8
 	var wg sync.WaitGroup
 	tokens := make([]string, workers)
+	transfers := make([]string, workers)
 	errs := make([]error, workers)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			tokens[idx], errs[idx] = st.AccessToken(context.Background())
+			tokens[idx], transfers[idx], errs[idx] = st.AccessTokenWithTransfer(context.Background())
 		}(i)
 	}
 
@@ -186,7 +187,7 @@ func TestReadSyntheticLegacySessionJSONAndH8NonBlockingHealthz(t *testing.T) {
 		t.Fatalf("expected exactly 1 upstream refresh call under concurrency, got %d", refreshCalls.Load())
 	}
 	for i := 0; i < workers; i++ {
-		if errs[i] != nil || tokens[i] != "acc_new" {
+		if errs[i] != nil || tokens[i] != "acc_new" || transfers[i] != "22222222-2222-4222-8222-222222222222" {
 			t.Fatalf("worker %d failed: tok=%q err=%v", i, tokens[i], errs[i])
 		}
 	}

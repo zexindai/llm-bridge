@@ -162,9 +162,10 @@ type Store struct {
 }
 
 type refreshFlight struct {
-	done  chan struct{}
-	token string
-	err   error
+	done       chan struct{}
+	token      string
+	transferID string
+	err        error
 }
 
 // New constructs a Store for slot at dir bound to app name.
@@ -280,7 +281,21 @@ func (s *Store) ServiceStatus() (ServiceStatus, error) {
 // AccessToken returns a valid access token, refreshing proactively via single-flight
 // when within RefreshMargin seconds of expiration.
 func (s *Store) AccessToken(ctx context.Context) (string, error) {
-	var token string
+	token, _, err := s.AccessTokenWithTransfer(ctx)
+	return token, err
+}
+
+func latestTransfer(rec *Record) string {
+	if n := len(rec.Transfers); n > 0 {
+		return rec.Transfers[n-1]
+	}
+	return ""
+}
+
+// AccessTokenWithTransfer reads both values under the same session lock so a
+// new pairing cannot inherit an earlier pairing's model catalog.
+func (s *Store) AccessTokenWithTransfer(ctx context.Context) (string, string, error) {
+	var token, transferID string
 	var needRefresh bool
 	err := s.withSessionLock(func(dirFD int, root *os.Root) error {
 		rec, err := s.readOrInitLocked(dirFD, root)
@@ -294,40 +309,42 @@ func (s *Store) AccessToken(ctx context.Context) (string, error) {
 		nowSec := float64(s.now().UnixNano()) / 1e9
 		if creds.ExpiresAt > nowSec+RefreshMargin {
 			token = *creds.AccessToken
+			transferID = latestTransfer(rec)
 			return nil
 		}
 		needRefresh = true
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !needRefresh {
-		return token, nil
+		return token, transferID, nil
 	}
 
 	return s.refreshAccessTokenSingleFlight(ctx)
 }
 
-func (s *Store) refreshAccessTokenSingleFlight(ctx context.Context) (string, error) {
+func (s *Store) refreshAccessTokenSingleFlight(ctx context.Context) (string, string, error) {
 	s.flightMu.Lock()
 	if f := s.flight; f != nil {
 		s.flightMu.Unlock()
 		select {
 		case <-f.done:
-			return f.token, f.err
+			return f.token, f.transferID, f.err
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", "", ctx.Err()
 		}
 	}
 	f := &refreshFlight{done: make(chan struct{})}
 	s.flight = f
 	s.flightMu.Unlock()
 
-	var tok string
+	var tok, transferID string
 	var rerr error
 	defer func() {
 		f.token = tok
+		f.transferID = transferID
 		f.err = rerr
 		close(f.done)
 		s.flightMu.Lock()
@@ -358,9 +375,10 @@ func (s *Store) refreshAccessTokenSingleFlight(ctx context.Context) (string, err
 			return oidc.NewFailure("access_token_expired")
 		}
 		tok = *creds.AccessToken
+		transferID = latestTransfer(rec)
 		return nil
 	})
-	return tok, rerr
+	return tok, transferID, rerr
 }
 
 // AdminRefresh explicitly refreshes tokens unless another caller replaced the

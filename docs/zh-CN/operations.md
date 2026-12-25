@@ -89,4 +89,5 @@ docker compose --profile manager run --rm -T manager revoke --slot chatgpt-perso
 
 - 用 `docker compose logs --tail=50 gateway` 查看最近的请求。每条 JSON 日志包含请求 ID、路径、状态码和耗时，不记录请求或响应正文。
 - 执行 `docker compose kill -s SIGUSR2 gateway` 可在接下来的十分钟内记录请求的推理参数。
-- `auth`、`authorize` 和 `manager` 不保留容器日志。
+- ChatGPT 请求的 `timings_ms` 中，`auth_token`、`auth_catalog` 和 `auth_generation_headers` 分别记录获取令牌、检查模型可见性和等待生成响应头的耗时，单位为毫秒。`catalog_source` 的 `miss`、`shared`、`hit` 分别表示发起查询、共享并发查询和命中缓存。这些内部响应头不会发给客户端。
+- 用 `docker compose logs --tail=50 auth` 查看启动和监听错误。auth 的两个套接字并行关闭，最多等待 10 秒。Compose 分别给 auth 和 gateway 预留 20 秒停机时间。临时容器 `authorize` 和 `manager` 不保留日志。

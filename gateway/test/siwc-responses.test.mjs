@@ -178,6 +178,8 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'x-upstream-request-id': 'req_openai_stream_1',
+        'x-bridge-token-ms': '2', 'x-bridge-catalog-ms': '0',
+        'x-bridge-generation-headers-ms': '21', 'x-bridge-catalog': 'hit',
       });
       res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"r1","status":"in_progress"}}\n\n');
       res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello"}\n\n');
@@ -220,6 +222,12 @@ test('SIWC /v1/responses strips prefix, forbids chunked TE, streams SSE & JSON, 
   assert.equal(r1.headers.get('x-upstream-request-id'), 'req_openai_stream_1');
   const sseBody = await r1.text();
   assert.match(sseBody, /response\.completed/);
+  assert.equal(r1.headers.get('x-bridge-catalog'), null);
+  assert.equal(r1.headers.get('x-bridge-token-ms'), null);
+  assert.equal(f.logs[0].catalog_source, 'hit');
+  assert.equal(f.logs[0].timings_ms.auth_token, 2);
+  assert.equal(f.logs[0].timings_ms.auth_catalog, 0);
+  assert.equal(f.logs[0].timings_ms.auth_generation_headers, 21);
   assert.deepEqual(f.calls.at(-1).body.input, [{ type: 'message', role: 'user', content: 'hi' }]);
 
   // 2. Non-streaming SIWC passthrough

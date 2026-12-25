@@ -89,4 +89,5 @@ docker compose --profile manager run --rm -T manager revoke --slot chatgpt-perso
 
 - Run `docker compose logs --tail=50 gateway` to see recent requests. Each JSON entry includes the request ID, route, status and timing, without request or response bodies.
 - Run `docker compose kill -s SIGUSR2 gateway` to log reasoning settings for ten minutes.
-- `auth`, `authorize` and `manager` keep no container logs.
+- For ChatGPT calls, `timings_ms.auth_token`, `auth_catalog` and `auth_generation_headers` are individual durations in milliseconds for obtaining a token, checking model visibility and waiting for generation headers. The gateway logs `catalog_source` as `miss`, `shared` or `hit`. These internal headers stay on the auth socket.
+- Check `docker compose logs --tail=50 auth` for startup and listener errors. Both sockets drain concurrently for up to 10 seconds. Compose allows 20 seconds each for auth and gateway to stop. The temporary `authorize` and `manager` containers keep no logs.

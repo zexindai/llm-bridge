@@ -96,6 +96,7 @@ type Upstream struct {
 	MaxConcurrency    int      `json:"max_concurrency,omitempty"`
 	MaxBodyBytes      int      `json:"max_body_bytes,omitempty"`
 	MaxTextChars      int      `json:"max_text_chars,omitempty"`
+	CatalogTTLSeconds int      `json:"catalog_ttl_seconds,omitempty"`
 	Secret            string   `json:"-"`
 }
 
@@ -118,6 +119,7 @@ type rawUpstream struct {
 	MaxConcurrency    *int        `json:"max_concurrency"`
 	MaxBodyBytes      *int        `json:"max_body_bytes"`
 	MaxTextChars      *int        `json:"max_text_chars"`
+	CatalogTTLSeconds *int        `json:"catalog_ttl_seconds"`
 }
 
 type rawAuth struct {
@@ -411,7 +413,7 @@ func validateUpstream(slot string, item *rawUpstream) (*Upstream, error) {
 		if err := validateAPIKeyAuth(slot, item.Auth); err != nil {
 			return nil, err
 		}
-		if item.MaxConcurrency != nil || item.MaxBodyBytes != nil || item.MaxTextChars != nil {
+		if item.MaxConcurrency != nil || item.MaxBodyBytes != nil || item.MaxTextChars != nil || item.CatalogTTLSeconds != nil {
 			return nil, fmt.Errorf("upstream %q does not accept siwc limits", slot)
 		}
 		if item.ProjectID == nil || !projectIDRe.MatchString(*item.ProjectID) || len(*item.ProjectID) > 128 {
@@ -438,7 +440,7 @@ func validateUpstream(slot string, item *rawUpstream) (*Upstream, error) {
 		if item.ProjectID != nil || item.EmbeddingLocation != nil {
 			return nil, fmt.Errorf("upstream %q ai-studio cannot set project_id or embedding_location", slot)
 		}
-		if item.MaxConcurrency != nil || item.MaxBodyBytes != nil || item.MaxTextChars != nil {
+		if item.MaxConcurrency != nil || item.MaxBodyBytes != nil || item.MaxTextChars != nil || item.CatalogTTLSeconds != nil {
 			return nil, fmt.Errorf("upstream %q does not accept siwc limits", slot)
 		}
 		up.Auth = AuthSpec{Type: AuthTypeAPIKey, SecretEnv: *item.Auth.SecretEnv}
@@ -491,6 +493,12 @@ func validateUpstream(slot string, item *rawUpstream) (*Upstream, error) {
 		up.MaxConcurrency = maxConc
 		up.MaxBodyBytes = maxBody
 		up.MaxTextChars = maxChars
+		if item.CatalogTTLSeconds != nil {
+			if *item.CatalogTTLSeconds < 0 || *item.CatalogTTLSeconds > 60 {
+				return nil, fmt.Errorf("upstream %q catalog_ttl_seconds must be between 0 and 60", slot)
+			}
+			up.CatalogTTLSeconds = *item.CatalogTTLSeconds
+		}
 
 	default:
 		return nil, fmt.Errorf("upstream %q has unsupported protocol %q", slot, item.Protocol)
