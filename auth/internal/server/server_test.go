@@ -243,7 +243,11 @@ func TestDualSocketLifecyclePermissionsAndPeerCred(t *testing.T) {
 		t.Fatalf("active admin.sock was deleted by conflicting start: %v", err)
 	}
 
-	// 4. Shutdown unlinks sockets owned by this service.
+	// 4. Shutdown unlinks sockets owned by this service. Release the clients' idle connections
+	// first: Go's client may keep a spare dialed connection that never sends a request, and
+	// http.Server.Shutdown waits up to 5s before treating such a new connection as idle.
+	appClient.CloseIdleConnections()
+	adminClient.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := svc.Shutdown(ctx); err != nil {
