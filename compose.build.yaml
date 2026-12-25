@@ -41,7 +41,10 @@ services:
     security_opt:
       - no-new-privileges:true
     logging:
-      driver: none
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   gateway:
     container_name: "${COMPOSE_PROJECT_NAME:-llm-bridge}-gateway"
