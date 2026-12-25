@@ -1,3 +1,5 @@
+import { MODEL_ID_RE, QUALIFIED_MODEL_ID_RE, routeCapabilities } from './shared/models.mjs';
+export { MODEL_ID_RE, QUALIFIED_MODEL_ID_RE } from './shared/models.mjs';
 import { compatNames } from './compat/index.mjs';
 import { readFileSync } from 'node:fs';
 import { validateHeaderValue } from 'node:http';
@@ -10,8 +12,6 @@ const defaultConfigDir = resolve(repoRoot, 'config');
 
 export const SLOT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
-export const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$/;
-export const QUALIFIED_MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 export const PREFIX_RE = /^[a-z0-9][a-z0-9._-]{0,31}\/$/;
 export const PRICING_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -548,6 +548,18 @@ export function loadConfig(env = process.env, opts = {}) {
 
   const { upstreams, upstreamOrder, clients, clientsById } = validateConfigDoc(rawConfig, env, requireClientKeys);
 
+  const warnings = [];
+  for (const client of clients) {
+    for (const rule of client.routes) {
+      const primary = upstreams.get(rule.upstream);
+      const backup = upstreams.get(rule.fallback);
+      for (const model of rule.models ?? [`${rule.modelPrefix}*`]) {
+        const { warning } = routeCapabilities(model, primary, backup);
+        if (warning) warnings.push({ client_id: client.clientId, model, upstream: primary.slot, fallback: rule.fallback, warning });
+      }
+    }
+  }
+
   const authSocket = env.AUTH_SOCKET?.trim() || '/run/llm-bridge-auth/app.sock';
   if (!authSocket) throw new Error('AUTH_SOCKET must be a non-empty socket path');
 
@@ -579,6 +591,7 @@ export function loadConfig(env = process.env, opts = {}) {
     upstreamOrder,
     clients,
     clientsById,
+    warnings: Object.freeze(warnings),
     bridgeApiKeys,
     codexModels: Object.freeze(structuredClone(rawCodexModels)),
   });

@@ -1,26 +1,9 @@
+import { embeddingModels, geminiTokenLimits, supportsEmbedding } from './shared/models.mjs';
 import { checkUpstreamHeaders } from './shared/upstream.mjs';
 import { retryAfter } from './shared/upstream-error.mjs';
 import { parseJSON, readBody } from './shared/body.mjs';
 import { ResponsesError } from './standard/errors.mjs';
 import { json, object, redact } from './utils.mjs';
-
-export const embeddingModels = Object.freeze({
-  'google/gemini-embedding-001': 3072,
-  'google/gemini-embedding-2': 3072,
-  'google/text-multilingual-embedding-002': 768,
-  'google/text-embedding-005': 768,
-});
-
-const geminiTokenLimits = new Map([
-  ['google/gemini-embedding-001', 2048],
-  ['google/gemini-embedding-2', 8192],
-]);
-
-export function supportsModel(protocol, model) {
-  if (protocol === 'ai-studio') return geminiTokenLimits.has(model);
-  if (protocol === 'ai-platform') return Object.hasOwn(embeddingModels, model) && model !== 'google/gemini-embedding-2';
-  return false;
-}
 
 export function toEmbeddingRequest(body, setModel = () => {}) {
   if (!object(body)) throw new ResponsesError('Request body must be an object.');
@@ -64,7 +47,7 @@ export async function relayEmbeddings(req, res, config, context) {
 
     const routeMatch = policy.resolve(client.clientId, model);
     if (!routeMatch) throw policy.deniedModelError(client.clientId, model);
-    if (!supportsModel(routeMatch.upstream.protocol, model)) {
+    if (!supportsEmbedding(routeMatch.upstream.protocol, model)) {
       throw new ResponsesError('Embedding model unavailable on the assigned upstream.', 'model', 'model_not_allowed', 403);
     }
 
@@ -82,7 +65,6 @@ export async function relayEmbeddings(req, res, config, context) {
     const bare = model.slice('google/'.length);
 
     const post = async (action, payload) => {
-      if (signal.aborted) throw new Error('Client disconnected');
       const upstreamPath = currentProtocol === 'ai-studio'
         ? `/models/${bare}:${action}`
         : `/embeddings/models/${bare}:${action}`;
@@ -92,7 +74,7 @@ export async function relayEmbeddings(req, res, config, context) {
       const connection = checkUpstreamHeaders(response);
       const responseBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
       signal.throwIfAborted();
-      if (fallback && currentProtocol === fallback.protocol && supportsModel(fallback.protocol, model)
+      if (fallback && currentProtocol === fallback.protocol
           && [401, 403, 429].includes(status)) {
         switchSlot(status, action);
         return post(action, payload);
@@ -152,7 +134,7 @@ export async function relayEmbeddings(req, res, config, context) {
           result = await postPlatformPredict(text);
         } catch (err) {
           if (!signal.aborted && err instanceof ResponsesError && err.code === 'upstream_error'
-              && [401, 403, 429].includes(err.status) && fallback && supportsModel(fallback.protocol, model)) {
+              && [401, 403, 429].includes(err.status) && fallback) {
             switchSlot(err.status, 'embedContent');
             result = await postStudioPair(text);
           } else {

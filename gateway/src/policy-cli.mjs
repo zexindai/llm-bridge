@@ -42,6 +42,14 @@ export function formatTable(headers, rows) {
     .join('\n');
 }
 
+function formatFallback(row) {
+  const active = Object.entries(row.effective_fallbacks).filter(([, slot]) => slot);
+  if (!active.length) return '-';
+  if (!row.models) return `${row.fallback} (model dependent)`;
+  if (active.length === row.models.length) return row.fallback;
+  return `${row.fallback} (only ${active.map(([id]) => id).join(', ')})`;
+}
+
 export function runPolicyCLI(argv = process.argv.slice(2), { env = process.env, stdout = s => process.stdout.write(`${s}\n`), stderr = s => process.stderr.write(`${s}\n`) } = {}) {
   let options;
   try {
@@ -73,14 +81,18 @@ export function runPolicyCLI(argv = process.argv.slice(2), { env = process.env, 
     return 1;
   }
 
+  const selected = new Set(rows.map(row => row.client_id));
+  const warnings = config.warnings.filter(item => selected.has(item.client_id));
   if (options.json) {
     stdout(JSON.stringify({
       upstreams: config.upstreamOrder.map(slot => config.upstreams.get(slot)),
       routes: rows,
+      warnings,
     }, null, 2));
     return 0;
   }
 
+  for (const { client_id, model, warning } of warnings) stderr(`Warning: ${client_id} ${model} ${warning}`);
   const headers = ['Client', 'Label', 'Personal', 'SearchModel', 'Match', 'Upstream', 'Protocol', 'Visibility', 'Billing', 'Fallback'];
   const tableRows = rows.map(r => [
     r.client_id,
@@ -92,7 +104,7 @@ export function runPolicyCLI(argv = process.argv.slice(2), { env = process.env, 
     r.protocol,
     r.visibility,
     r.pricing ? `${r.billing_mode}:${r.pricing}` : r.billing_mode,
-    r.fallback ?? '-',
+    formatFallback(r),
   ]);
   stdout(formatTable(headers, tableRows));
   return 0;

@@ -245,6 +245,9 @@ test('policy-cli.mjs and loadConfig handle unified config.json cleanly and rejec
     const doc = JSON.parse(out.join('\n'));
     assert.equal(doc.upstreams.length, 3);
     assert.equal(doc.routes.length, 4);
+    assert.deepEqual(doc.warnings.map(w => w.warning), ['maas_fallback_ignored']);
+    assert.equal(doc.routes[0].effective_fallbacks['deepseek-ai/deepseek-v4.1-flash-1017-maas'], null);
+    assert.equal(doc.routes[0].effective_fallbacks['google/gemini-4-argon'], 'google-ai-studio-1');
 
     const tableOut = [];
     const code2 = runPolicyCLI(['--client', 'shared'], {
@@ -253,6 +256,7 @@ test('policy-cli.mjs and loadConfig handle unified config.json cleanly and rejec
       stderr: line => err.push(line),
     });
     assert.equal(code2, 0);
+    assert.deepEqual(err, []);
     assert.match(tableOut.join('\n'), /google-ai-platform/);
     assert.doesNotMatch(tableOut.join('\n'), /chatgpt-personal/);
   } finally {
@@ -393,4 +397,32 @@ test('model_groups expand "@name" references in route models', () => {
   assert.throws(() => load(groups, c => { c.selfuse.routes[0].models = ['@gemini', 'google/gemini-4-argon']; }), /duplicate model "google\/gemini-4-argon"/);
   assert.throws(() => load({ bare: ['gemini-4-argon'] }, c => { c.shared.routes[0].models = ['@bare']; }), /must use publisher\/model format/);
   assert.throws(() => load({ other: ['openai/gpt-a'] }, c => { c.selfuse.routes[2].models = ['@other']; }), /must be a model ID starting with "chatgpt\/"/);
+});
+
+test('model capability warnings and effective fallback match runtime routing', () => {
+  const routes = structuredClone(TEST_ROUTES);
+  const primary = 'google-ai-platform';
+  const studio = 'google-ai-studio-1';
+  const maas = 'deepseek-ai/deepseek-v4.1-flash-1017-maas';
+  const embedding = 'google/gemini-embedding-001';
+  const studioOnly = 'google/gemini-embedding-2';
+  routes.clients.selfuse.routes[1].models = [embedding];
+  routes.clients.selfuse.routes[1].fallback = primary;
+  routes.clients.selfuse.routes[0].models.push(studioOnly);
+  routes.clients.shared.routes = [{ model_prefix: 'google/', upstream: primary, fallback: studio }];
+  const cfg = loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes, codexModels: TEST_CODEX });
+  assert.deepEqual(cfg.warnings.map(w => [w.model, w.warning]), [
+    [maas, 'maas_fallback_ignored'], [studioOnly, 'unsupported_embedding_primary'],
+    [embedding, 'unsupported_embedding_fallback'],
+  ]);
+  const policy = createPolicy(cfg);
+  for (const row of policy.policyMatrix('selfuse')) {
+    for (const id of row.models ?? []) {
+      assert.equal(row.effective_fallbacks[id], policy.resolve('selfuse', id).fallbackSlot);
+    }
+  }
+  for (const id of [maas, embedding, studioOnly]) assert.equal(policy.resolve('selfuse', id).fallback, null);
+  assert.equal(policy.resolve('selfuse', 'google/gemini-4-argon').fallbackSlot, studio);
+  assert.equal(policy.resolve('shared', embedding).fallbackSlot, studio);
+  assert.equal(policy.resolve('shared', studioOnly).fallback, null);
 });

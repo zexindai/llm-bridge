@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MODEL_ID_RE, PRICING_NAME_RE, parseStrictJSON } from './config.mjs';
-import { embeddingModels } from './embeddings.mjs';
 
 const RATE_DECIMALS = 9n;
 const RATE_SCALE = 10n ** RATE_DECIMALS;

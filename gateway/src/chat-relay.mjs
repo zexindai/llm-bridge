@@ -4,7 +4,7 @@ import { inspectResponse } from './shared/upstream.mjs';
 import { sendUpstreamError } from './shared/upstream-error.mjs';
 import { logReasoning } from './reasoning-diagnostics.mjs';
 import { usageObserver } from './usage-observer.mjs';
-import { embeddingModels } from './embeddings.mjs';
+import { embeddingModels } from './shared/models.mjs';
 import { validateChat } from './standard/chat-schema.mjs';
 import { writeChatChunks } from './standard/chat-events.mjs';
 import { ResponsesError, defaultErrorMessage, error, errorBody } from './standard/errors.mjs';

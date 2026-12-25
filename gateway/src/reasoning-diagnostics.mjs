@@ -1,3 +1,5 @@
+import { QUALIFIED_MODEL_ID_RE } from './shared/models.mjs';
+
 const LIMIT = 1024 * 1024;
 const levels = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto', 'default']);
 const own = (value, key) => value !== null && typeof value === 'object' && Object.hasOwn(value, key);
@@ -7,7 +9,7 @@ const keys = value => value !== null && typeof value === 'object' && !Array.isAr
 
 export function requestShape(body) {
   const shape = { top_level_keys: keys(body) };
-  if (own(body, 'model')) shape.model = typeof body.model === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(body.model) ? body.model : '[redacted_or_invalid]';
+  if (own(body, 'model')) shape.model = typeof body.model === 'string' && QUALIFIED_MODEL_ID_RE.test(body.model) ? body.model : '[redacted_or_invalid]';
   if (own(body, 'stream')) shape.stream = typeof body.stream === 'boolean' ? body.stream : '[invalid]';
   for (const name of ['max_tokens', 'max_completion_tokens']) {
     if (own(body, name)) shape[name] = Number.isSafeInteger(body[name]) ? body[name] : '[invalid]';

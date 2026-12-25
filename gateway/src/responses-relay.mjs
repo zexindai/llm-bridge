@@ -2,7 +2,7 @@ import { inspectResponse } from './shared/upstream.mjs';
 import { sendUpstreamError } from './shared/upstream-error.mjs';
 import { readBody, parseJSON } from './shared/body.mjs';
 import { startSSE, chatEvents, writeEvents } from './shared/sse.mjs';
-import { embeddingModels } from './embeddings.mjs';
+import { embeddingModels } from './shared/models.mjs';
 import { logReasoning } from './reasoning-diagnostics.mjs';
 import { ResponsesError, errorBody } from './standard/errors.mjs';
 import { validateResponses } from './standard/responses-schema.mjs';

@@ -73,6 +73,10 @@ A route can then use `"models": ["@standard", "google/gemini-4-carbon"]`. Groups
 
 For Gemini and embeddings, `fallback` can name a second Google upstream that supports the model. The gateway retries once on HTTP `401`, `403` or `429` before output starts. For AI Studio embeddings, use another AI Studio upstream. MaaS and ChatGPT requests stay on the selected upstream.
 
+The gateway and the policy command warn about unsupported embedding assignments and ineffective fallbacks. Existing configurations still load. The policy table shows the models eligible for fallback. In JSON, `fallback` retains the configured slot, `effective_fallbacks` maps each listed model to a slot or `null`, and `warnings` lists configuration issues. Unrestricted prefixes are checked again for each requested model.
+
+A batch of embeddings counts once on the final slot. Each slot receives only its own token usage, including work completed before a later error. For translated Responses, an explicit failure or content filter counts as a failure even with HTTP 200. Reaching the requested output limit counts as success. These rules apply to new records.
+
 ## Models and Requests
 
 - Check `GET /v1/models` for available models. Models can include a display name in `name`, taken from the ChatGPT subscription catalog or, for `google/` models, the AI Studio catalog. Catalogs are cached for an hour. A model outside the client's routes returns `404 model_not_found`, and the message lists the models the key can request.

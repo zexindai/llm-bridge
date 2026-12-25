@@ -71,12 +71,17 @@
             "google/gemini-4-argon",
             "google/gemini-helium",
             "google/gemini-4-carbon",
-            "google/gemini-4-neon",
-            "deepseek-ai/deepseek-v4.1-flash-1017-maas",
-            "zai-org/glm-5.2-maas"
+            "google/gemini-4-neon"
           ],
           "upstream": "google-ai-platform",
           "fallback": "google-ai-studio-1"
+        },
+        {
+          "models": [
+            "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+            "zai-org/glm-5.2-maas"
+          ],
+          "upstream": "google-ai-platform"
         },
         {
           "models": [

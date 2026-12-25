@@ -1,8 +1,6 @@
-
+import { MODEL_ID_RE, routeCapabilities } from './shared/models.mjs';
 import { createCatalogs } from './catalogs.mjs';
 import { ResponsesError } from './standard/errors.mjs';
-
-const SAFE_REQUESTED_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$/;
 
 /**
  * Create the runtime routing and visibility policy engine from validated gateway config.
@@ -14,14 +12,14 @@ export function createPolicy(config, { now = Date.now, catalogs = createCatalogs
     const exact = new Map();
     const prefixes = [];
     const staticModels = [];
-    const dynamicRules = [];
 
     for (const rule of client.routes) {
       const upstream = config.upstreams.get(rule.upstream);
-      const fallback = rule.fallback ? config.upstreams.get(rule.fallback) : null;
+      const backup = rule.fallback ? config.upstreams.get(rule.fallback) : null;
 
       if (rule.kind === 'models') {
         for (const model of rule.models) {
+          const { fallback } = routeCapabilities(model, upstream, backup);
           const match = Object.freeze({
             clientId: client.clientId,
             canonicalModel: model,
@@ -35,39 +33,32 @@ export function createPolicy(config, { now = Date.now, catalogs = createCatalogs
             stripPrefix: false,
           });
           exact.set(model, match);
-          staticModels.push({ model, upstreamSlot: upstream.slot, protocol: upstream.protocol });
+          staticModels.push(model);
         }
       } else {
-        const compiled = {
-          rule,
-          upstream,
-          fallback,
-        };
-        prefixes.push(compiled);
-        if (upstream.protocol === 'siwc-responses') {
-          dynamicRules.push(compiled);
-        }
+        prefixes.push({ rule, upstream, backup });
       }
     }
 
     prefixes.sort((a, b) => b.rule.modelPrefix.length - a.rule.modelPrefix.length);
-    clientIndex.set(client.clientId, { client, exact, prefixes, staticModels, dynamicRules });
+    clientIndex.set(client.clientId, { client, exact, prefixes, staticModels });
   }
 
   function resolve(clientId, requestedModel) {
     const entry = clientIndex.get(clientId);
-    if (!entry || typeof requestedModel !== 'string' || !SAFE_REQUESTED_MODEL_RE.test(requestedModel)) {
+    if (!entry || typeof requestedModel !== 'string' || !MODEL_ID_RE.test(requestedModel)) {
       return null;
     }
     const exactMatch = entry.exact.get(requestedModel);
     if (exactMatch) return exactMatch;
 
-    for (const { rule, upstream, fallback } of entry.prefixes) {
+    for (const { rule, upstream, backup } of entry.prefixes) {
       if (!requestedModel.startsWith(rule.modelPrefix)) continue;
       if (requestedModel.length <= rule.modelPrefix.length) continue;
       if (rule.models && !rule.models.includes(requestedModel)) continue;
       const upstreamModel = rule.stripPrefix ? requestedModel.slice(rule.modelPrefix.length) : requestedModel;
-      if (!upstreamModel || !SAFE_REQUESTED_MODEL_RE.test(upstreamModel)) return null;
+      if (!upstreamModel || !MODEL_ID_RE.test(upstreamModel)) return null;
+      const { fallback } = routeCapabilities(requestedModel, upstream, backup);
       return Object.freeze({
         clientId,
         canonicalModel: requestedModel,
@@ -88,19 +79,13 @@ export function createPolicy(config, { now = Date.now, catalogs = createCatalogs
   function deniedModelError(clientId, requestedModel) {
     const entry = clientIndex.get(clientId);
     const available = entry
-      ? [...entry.staticModels.map(item => item.model), ...entry.prefixes.flatMap(({ rule }) => rule.models ?? [`${rule.modelPrefix}*`])]
+      ? [...entry.staticModels, ...entry.prefixes.flatMap(({ rule }) => rule.models ?? [`${rule.modelPrefix}*`])]
       : [];
-    const name = typeof requestedModel === 'string' && SAFE_REQUESTED_MODEL_RE.test(requestedModel)
+    const name = typeof requestedModel === 'string' && MODEL_ID_RE.test(requestedModel)
       ? `The model ${requestedModel}`
       : 'The requested model';
     const list = available.length ? ` Available models: ${available.join(', ')}.` : '';
     return new ResponsesError(`${name} is not available for this key.${list}`, 'model', 'model_not_found', 404);
-  }
-
-  function staticModelsForClient(clientId) {
-    const entry = clientIndex.get(clientId);
-    if (!entry) return [];
-    return entry.staticModels.map(item => item.model);
   }
 
   const aiStudioSlot = config.upstreamOrder?.find(slot => config.upstreams.get(slot)?.protocol === 'ai-studio') ?? null;
@@ -115,7 +100,7 @@ export function createPolicy(config, { now = Date.now, catalogs = createCatalogs
 
     // Display names (non-standard `name`) for google/ models come from the AI Studio catalog.
     let googleNames = null;
-    if (authTransport && aiStudioSlot && entry.staticModels.some(item => item.model.startsWith('google/'))) {
+    if (authTransport && aiStudioSlot && entry.staticModels.some(model => model.startsWith('google/'))) {
       const catalog = await catalogs.catalogFor(aiStudioSlot, authTransport, opts);
       googleNames = new Map((catalog ?? []).map(item => [`google/${item.slug}`, item.display_name]));
     }
@@ -190,6 +175,8 @@ export function createPolicy(config, { now = Date.now, catalogs = createCatalogs
           billing_mode: primary.billing.mode,
           pricing: primary.billing.pricing,
           fallback: fb?.slot ?? null,
+          effective_fallbacks: Object.fromEntries((rule.models ?? [`${rule.modelPrefix}*`]).map(model =>
+            [model, routeCapabilities(model, primary, fb).fallback?.slot ?? null])),
           fallback_visibility: fb?.visibility ?? null,
         });
       }
@@ -200,7 +187,6 @@ export function createPolicy(config, { now = Date.now, catalogs = createCatalogs
   return Object.freeze({
     resolve,
     deniedModelError,
-    staticModelsForClient,
     listClientModels,
     policyMatrix,
   });

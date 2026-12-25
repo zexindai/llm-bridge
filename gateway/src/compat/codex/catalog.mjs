@@ -1,4 +1,4 @@
-import { embeddingModels } from '../../embeddings.mjs';
+import { embeddingModels } from '../../shared/models.mjs';
 
 // GET /v1/codex/models mirrors Codex's own backend model catalog protocol (DESIGN §13).
 export const catalogPath = '/v1/codex/models';

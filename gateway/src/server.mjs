@@ -6,6 +6,10 @@ let config;
 try { config = loadConfig(); }
 catch (err) { console.error(`Configuration error: ${err.message}`); process.exit(1); }
 
+for (const warning of config.warnings) {
+  console.warn(JSON.stringify({ event: 'configuration_warning', ...warning }));
+}
+
 let diagnosticUntil = 0;
 let usageStore;
 try { usageStore = new UsageStore(config.usageDb, { timezone: config.usageTimezone }); }
