@@ -1,14 +1,13 @@
 
+import { createCatalogs } from './catalogs.mjs';
 import { ResponsesError } from './standard/errors.mjs';
 
-const CATALOG_TTL_MS = 60 * 60_000;
-const CATALOG_RETRY_MS = 5 * 60_000;
 const SAFE_REQUESTED_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$/;
 
 /**
  * Create the runtime routing and visibility policy engine from validated gateway config.
  */
-export function createPolicy(config, { now = Date.now } = {}) {
+export function createPolicy(config, { now = Date.now, catalogs = createCatalogs({ now }) } = {}) {
   const clientIndex = new Map();
 
   for (const client of config.clients) {
@@ -104,48 +103,7 @@ export function createPolicy(config, { now = Date.now } = {}) {
     return entry.staticModels.map(item => item.model);
   }
 
-  // Upstream model catalogs (ChatGPT subscription, AI Studio). Each is kept for CATALOG_TTL_MS;
-  // after that the stale copy is served while one background refresh runs. A failed fetch keeps
-  // any previous copy and is not retried for CATALOG_RETRY_MS.
-  const catalogs = new Map();
   const aiStudioSlot = config.upstreamOrder?.find(slot => config.upstreams.get(slot)?.protocol === 'ai-studio') ?? null;
-
-  function fetchCatalog(slot, authTransport, { log, requestId, clientId }) {
-    const entry = catalogs.get(slot) ?? {};
-    if (entry.pending) return entry.pending;
-    entry.pending = authTransport.listModels(slot, { requestId })
-      .then(items => {
-        if (!Array.isArray(items)) throw Object.assign(new Error('invalid catalog'), { code: 'upstream_unavailable' });
-        entry.items = items.filter(item => item && typeof item.slug === 'string' && item.slug);
-        entry.at = now();
-        entry.failedAt = null;
-        return entry.items;
-      })
-      .catch(err => {
-        entry.failedAt = now();
-        log?.({
-          event: 'dynamic_models_unavailable',
-          ...(requestId ? { request_id: requestId } : {}),
-          ...(clientId ? { client_id: clientId } : {}),
-          upstream: slot,
-          code: err?.code ?? 'upstream_unavailable',
-        });
-        return entry.items ?? null;
-      })
-      .finally(() => { entry.pending = null; });
-    catalogs.set(slot, entry);
-    return entry.pending;
-  }
-
-  async function catalogFor(slot, authTransport, opts = {}) {
-    const entry = catalogs.get(slot);
-    const backingOff = entry?.failedAt != null && now() - entry.failedAt < CATALOG_RETRY_MS;
-    if (entry?.items) {
-      if (now() - entry.at >= CATALOG_TTL_MS && !backingOff) void fetchCatalog(slot, authTransport, opts);
-      return entry.items;
-    }
-    return backingOff ? null : fetchCatalog(slot, authTransport, opts);
-  }
 
   async function listClientModels(clientId, authTransport, { log, requestId } = {}) {
     const entry = clientIndex.get(clientId);
@@ -158,7 +116,7 @@ export function createPolicy(config, { now = Date.now } = {}) {
     // Display names (non-standard `name`) for google/ models come from the AI Studio catalog.
     let googleNames = null;
     if (authTransport && aiStudioSlot && entry.staticModels.some(item => item.model.startsWith('google/'))) {
-      const catalog = await catalogFor(aiStudioSlot, authTransport, opts);
+      const catalog = await catalogs.catalogFor(aiStudioSlot, authTransport, opts);
       googleNames = new Map((catalog ?? []).map(item => [`google/${item.slug}`, item.display_name]));
     }
     const add = (model, ownedBy, name) => {
@@ -184,7 +142,7 @@ export function createPolicy(config, { now = Date.now } = {}) {
         continue;
       }
       if (!authTransport) continue;
-      const catalog = await catalogFor(upstream.slot, authTransport, opts);
+      const catalog = await catalogs.catalogFor(upstream.slot, authTransport, opts);
       if (!catalog) continue;
 
       for (const item of catalog) {
