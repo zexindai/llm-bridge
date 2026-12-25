@@ -360,3 +360,37 @@ func TestProxyStreamsSSEChunksAndPropagatesDisconnect(t *testing.T) {
 		t.Fatal("upstream request was not canceled on client disconnect")
 	}
 }
+
+func TestProxyPreservesChunkedStreamTermination(t *testing.T) {
+	const frame = "data: partial\n\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, frame)
+		w.(http.Flusher).Flush()
+		if r.URL.Path == "/interrupted" {
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	defer upstream.Close()
+
+	p := NewProxy(Options{})
+	base := mustURL(t, upstream.URL)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := *base
+		target.Path = r.URL.Path
+		p.Serve(w, r, Target{URL: &target})
+	}))
+	defer proxy.Close()
+
+	for _, path := range []string{"/complete", "/interrupted"} {
+		res, err := http.Post(proxy.URL+path, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(data) != frame || (err == nil) != (path == "/complete") {
+			t.Errorf("%s: body %q, read error %v", path, data, err)
+		}
+	}
+}

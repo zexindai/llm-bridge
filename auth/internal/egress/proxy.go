@@ -310,6 +310,10 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, target Target) {
 			_ = rc.Flush()
 		}
 		if readErr != nil {
+			// Returning normally would write a final chunk even on a truncated stream.
+			if readErr != io.EOF {
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 	}
