@@ -20,7 +20,7 @@
 如需从源码构建，执行以下命令。在当前终端继续运行 Compose 命令时，保留 `COMPOSE_FILE` 设置。
 
 ```bash
-export COMPOSE_FILE=compose.build.yaml
+export COMPOSE_FILE=compose.yaml:compose.build.yaml
 docker compose up -d --build
 ```
 

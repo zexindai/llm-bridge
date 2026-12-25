@@ -20,7 +20,7 @@ Complete steps 1 and 2 of [Quick Start](../../README.md#quick-start). To start o
 To build from source, run the following commands. Keep `COMPOSE_FILE` set for subsequent Compose commands in this shell.
 
 ```bash
-export COMPOSE_FILE=compose.build.yaml
+export COMPOSE_FILE=compose.yaml:compose.build.yaml
 docker compose up -d --build
 ```
 
