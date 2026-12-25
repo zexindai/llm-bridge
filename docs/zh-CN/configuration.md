@@ -63,6 +63,14 @@
 
 每条路由需指定 `upstream`，并用 `models` 精确匹配模型 ID 或用 `model_prefix` 匹配前缀。精确匹配优先。Google 模型使用 `publisher/model` 格式。ChatGPT 路由设置 `"model_prefix": "chatgpt/"` 和 `"strip_prefix": true` 后，客户端就能用 `chatgpt/<slug>` 请求模型。若只想放行并列出部分模型，可在前缀路由中加上 `models`，例如 `"models": ["chatgpt/gpt-6.3-astra"]`。
 
+如果多个客户端使用相同的模型列表，可以在顶层可选字段 `model_groups` 中定义，然后在任意 `models` 列表中用 `@名称` 引用，可单独使用，也可与其他模型 ID 混写：
+
+```json
+"model_groups": { "standard": ["google/gemini-helium", "google/gemini-4-neon"] }
+```
+
+路由中即可写 `"models": ["@standard", "google/gemini-4-carbon"]`。组内不能再引用其他组。
+
 Gemini 和向量模型可用 `fallback` 指定另一个支持该模型的 Google 上游。开始输出前遇到 HTTP `401`、`403` 或 `429` 时，网关会在备用上游重试一次。AI Studio 向量请求的备用上游也需使用 AI Studio。MaaS 和 ChatGPT 请求不切换上游。
 
 ## 模型与请求

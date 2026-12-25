@@ -363,3 +363,34 @@ test('/v1/models names models from upstream catalogs and caches catalogs for an 
   await cold.listClientModels('selfuse', failing);
   assert.equal(coldCalls.length, 2, 'one attempt per catalog, then back off');
 });
+
+test('model_groups expand "@name" references in route models', () => {
+  const load = (groups, mutate = () => {}) => {
+    const routes = structuredClone(TEST_ROUTES);
+    routes.model_groups = groups;
+    mutate(routes.clients);
+    return loadConfig(validEnv, { upstreams: TEST_UPSTREAMS, routes, codexModels: TEST_CODEX });
+  };
+  const groups = { gemini: ['google/gemini-4-argon', 'google/gemini-4-hydrogen'], gpt: ['chatgpt/gpt-a'] };
+  const cfg = load(groups, clients => {
+    clients.selfuse.routes[0].models = ['@gemini', 'deepseek-ai/deepseek-v4.1-flash-1017-maas'];
+    clients.selfuse.routes[2].models = ['@gpt', 'chatgpt/gpt-b'];
+    clients.shared.routes[0].models = ['@gemini'];
+  });
+  assert.deepEqual(cfg.clientsById.get('selfuse').routes[0].models, ['google/gemini-4-argon', 'google/gemini-4-hydrogen', 'deepseek-ai/deepseek-v4.1-flash-1017-maas']);
+  assert.deepEqual(cfg.clientsById.get('selfuse').routes[2].models, ['chatgpt/gpt-a', 'chatgpt/gpt-b']);
+  const policy = createPolicy(cfg);
+  assert.equal(policy.resolve('shared', 'google/gemini-4-hydrogen').upstreamSlot, 'google-ai-platform');
+  assert.equal(policy.resolve('selfuse', 'chatgpt/gpt-a').upstreamModel, 'gpt-a');
+  assert.equal(policy.policyMatrix('shared')[0].match, 'google/gemini-4-argon, google/gemini-4-hydrogen');
+
+  assert.throws(() => load(groups, c => { c.shared.routes[0].models = ['@missing']; }), /unknown model group "@missing"/);
+  assert.throws(() => load({ a: ['@b'], b: ['google/x'] }), /groups cannot reference groups/);
+  assert.throws(() => load({ 'Bad Name': ['google/x'] }), /model_groups name "Bad Name"/);
+  assert.throws(() => load({ empty: [] }), /non-empty array/);
+  assert.throws(() => load({ dup: ['google/x', 'google/x'] }), /repeats a model/);
+  assert.throws(() => load([]), /model_groups must be an object/);
+  assert.throws(() => load(groups, c => { c.selfuse.routes[0].models = ['@gemini', 'google/gemini-4-argon']; }), /duplicate model "google\/gemini-4-argon"/);
+  assert.throws(() => load({ bare: ['gemini-4-argon'] }, c => { c.shared.routes[0].models = ['@bare']; }), /must use publisher\/model format/);
+  assert.throws(() => load({ other: ['openai/gpt-a'] }, c => { c.selfuse.routes[2].models = ['@other']; }), /must be a model ID starting with "chatgpt\/"/);
+});

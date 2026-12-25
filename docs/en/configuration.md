@@ -63,6 +63,14 @@ Keep `"version": 1` and define at least one entry in both `upstreams` and `clien
 
 Each route names an `upstream` and matches either `models` (exact IDs) or `model_prefix`. Exact matches take priority. Use `publisher/model` for Google models. For ChatGPT, set `"model_prefix": "chatgpt/"` and `"strip_prefix": true` so clients can request `chatgpt/<slug>`. To allow and list only some models, add `models` to the prefix route, for example `"models": ["chatgpt/gpt-6.3-astra"]`.
 
+To reuse a model list across clients, define it in the optional top-level `model_groups` and reference it as `@name` in any `models` list, alone or mixed with other IDs:
+
+```json
+"model_groups": { "standard": ["google/gemini-helium", "google/gemini-4-neon"] }
+```
+
+A route can then use `"models": ["@standard", "google/gemini-4-carbon"]`. Groups cannot reference other groups.
+
 For Gemini and embeddings, `fallback` can name a second Google upstream that supports the model. The gateway retries once on HTTP `401`, `403` or `429` before output starts. For AI Studio embeddings, use another AI Studio upstream. MaaS and ChatGPT requests stay on the selected upstream.
 
 ## Models and Requests

@@ -261,7 +261,36 @@ function validateFallbackCompatibility(clientId, primary, fallback) {
   throw new Error(`client "${clientId}" upstream "${primary.slot}" (${primary.protocol}) does not support fallback`);
 }
 
-function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
+// Named model lists that routes can reference as "@name" inside models.
+const MODEL_GROUP_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+function validateModelGroups(raw) {
+  const groups = new Map();
+  if (raw === undefined) return groups;
+  if (!plainObject(raw)) throw new Error('config.json model_groups must be an object');
+  for (const [name, models] of Object.entries(raw)) {
+    if (!MODEL_GROUP_RE.test(name)) throw new Error(`model_groups name "${name}" must match ${MODEL_GROUP_RE}`);
+    if (!Array.isArray(models) || models.length === 0) throw new Error(`model_groups["${name}"] must be a non-empty array`);
+    for (const model of models) {
+      if (typeof model !== 'string' || !MODEL_ID_RE.test(model)) {
+        throw new Error(`model_groups["${name}"] has invalid model ID "${model}" (groups cannot reference groups)`);
+      }
+    }
+    if (new Set(models).size !== models.length) throw new Error(`model_groups["${name}"] repeats a model`);
+    groups.set(name, Object.freeze([...models]));
+  }
+  return groups;
+}
+
+function expandModels(models, groups, ctx) {
+  return models.flatMap(model => {
+    if (typeof model !== 'string' || !model.startsWith('@')) return [model];
+    const group = groups.get(model.slice(1));
+    if (!group) throw new Error(`${ctx} references unknown model group "${model}"`);
+    return group;
+  });
+}
+
+function validateClientsMap(rawClients, upstreams, env, requireClientKeys, modelGroups = new Map()) {
   if (!plainObject(rawClients) || Object.keys(rawClients).length === 0) {
     throw new Error('config.json must define at least one client');
   }
@@ -357,7 +386,7 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
           throw new Error(`${ctx} models must be a non-empty array`);
         }
         const models = [];
-        for (const model of rule.models) {
+        for (const model of expandModels(rule.models, modelGroups, ctx)) {
           if (typeof model !== 'string' || !MODEL_ID_RE.test(model)) {
             throw new Error(`${ctx} invalid model ID "${model}"`);
           }
@@ -394,7 +423,7 @@ function validateClientsMap(rawClients, upstreams, env, requireClientKeys) {
             throw new Error(`${ctx} models must be a non-empty array`);
           }
           allowed = [];
-          for (const model of rule.models) {
+          for (const model of expandModels(rule.models, modelGroups, ctx)) {
             if (typeof model !== 'string' || !MODEL_ID_RE.test(model)
               || !model.startsWith(rule.model_prefix) || model.length <= rule.model_prefix.length) {
               throw new Error(`${ctx} model "${model}" must be a model ID starting with "${rule.model_prefix}"`);
@@ -476,11 +505,12 @@ function loadJSONFile(path, label) {
 
 function validateConfigDoc(raw, env, requireClientKeys) {
   if (!plainObject(raw)) throw new Error('config.json root must be an object');
-  assertAllowedKeys(raw, new Set(['version', 'upstreams', 'clients']), 'config.json');
+  assertAllowedKeys(raw, new Set(['version', 'upstreams', 'clients', 'model_groups']), 'config.json');
   if (raw.version !== 1) throw new Error('config.json version must be 1');
 
   const { map: upstreams, order: upstreamOrder } = validateUpstreamsMap(raw.upstreams);
-  const { clients, clientsById } = validateClientsMap(raw.clients, upstreams, env, requireClientKeys);
+  const modelGroups = validateModelGroups(raw.model_groups);
+  const { clients, clientsById } = validateClientsMap(raw.clients, upstreams, env, requireClientKeys, modelGroups);
   return { upstreams, upstreamOrder, clients, clientsById };
 }
 
@@ -505,6 +535,7 @@ export function loadConfig(env = process.env, opts = {}) {
       version: opts.upstreams?.version ?? opts.routes?.version ?? 1,
       upstreams: opts.upstreams?.upstreams,
       clients: opts.routes?.clients,
+      ...(opts.routes?.model_groups !== undefined ? { model_groups: opts.routes.model_groups } : {}),
     };
   } else {
     rawConfig = loadJSONFile(configFile, 'config.json');
