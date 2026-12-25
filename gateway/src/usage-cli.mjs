@@ -30,9 +30,6 @@ function printTokenReport(report, stdout) {
       stdout('该小时历史不完整：仅返回启用小时统计后记录的部分，不能视为完整消耗。');
     }
   }
-  if (report.hourly_legacy_requests > 0) {
-    stdout(`提示：包含 ${report.hourly_legacy_requests} 条早期仅有日汇总的迁移历史请求。`);
-  }
 
   const clientHeaders = ['Client', 'Label', '请求', '输入(未缓存)', '缓存命中', '缓存写入', '输出(含思考)'];
   const clientRows = report.clients.map(c => [

@@ -126,19 +126,7 @@ export class UsageStore {
           PRIMARY KEY (client_id, hour_utc, upstream, route, model)
         );
         CREATE INDEX IF NOT EXISTS idx_usage_buckets_client_day ON usage_buckets (client_id, day);
-        CREATE INDEX IF NOT EXISTS idx_usage_buckets_local_hour ON usage_buckets (local_hour);
-        CREATE TABLE IF NOT EXISTS legacy_daily_usage (
-          client_id TEXT NOT NULL,
-          day TEXT NOT NULL,
-          upstream TEXT NOT NULL,
-          route TEXT NOT NULL,
-          model TEXT NOT NULL,
-          ${counterDefs},
-          first_request_at TEXT NOT NULL,
-          last_request_at TEXT NOT NULL,
-          PRIMARY KEY (client_id, day, upstream, route, model)
-        );
-        CREATE INDEX IF NOT EXISTS idx_legacy_daily_client_day ON legacy_daily_usage (client_id, day);`);
+        CREATE INDEX IF NOT EXISTS idx_usage_buckets_local_hour ON usage_buckets (local_hour);`);
 
       const nowIso = new Date().toISOString();
       this.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?, ?)').run('schema_version', SCHEMA_VERSION);
@@ -166,8 +154,31 @@ export class UsageStore {
       this.db.close();
       throw new Error('USAGE_TIMEZONE differs from the existing usage database');
     }
+    if (!readOnly) this.migrateLegacyDailyUsage();
     this.startedAt = this.db.prepare("SELECT value FROM metadata WHERE name = 'started_at'").get().value;
     this.hourlyStartedAt = this.db.prepare("SELECT value FROM metadata WHERE name = 'hourly_started_at'").get()?.value ?? null;
+  }
+
+  // Databases imported from the v1 project kept daily-only rows in legacy_daily_usage. Fold each
+  // row into the hourly bucket of its first request, then drop the table.
+  migrateLegacyDailyUsage() {
+    const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_daily_usage'").get();
+    if (!exists) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of this.db.prepare('SELECT * FROM legacy_daily_usage').all()) {
+        const first = new Date(row.first_request_at);
+        const at = Number.isNaN(first.getTime()) ? new Date(`${row.day}T12:00:00Z`) : first;
+        const { day, hourUtc, localHour } = this.hourBucket(at);
+        this.insertBucket.run(row.client_id, hourUtc, localHour, day, row.upstream, row.route, row.model,
+          ...USAGE_COUNTERS.map(name => count(row[name])), row.first_request_at, row.last_request_at);
+      }
+      this.db.exec('DROP TABLE legacy_daily_usage');
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   checkReadable() {
@@ -221,20 +232,14 @@ export class UsageStore {
   summary(clientId, period = {}) {
     const bucketWhere = ['client_id = ?'];
     const bucketArgs = [clientId];
-    const dailyWhere = ['client_id = ?'];
-    const dailyArgs = [clientId];
 
     if (period.date) {
       bucketWhere.push('day = ?');
       bucketArgs.push(period.date);
-      dailyWhere.push('day = ?');
-      dailyArgs.push(period.date);
     }
     if (period.month) {
       bucketWhere.push('day LIKE ?');
       bucketArgs.push(`${period.month}-%`);
-      dailyWhere.push('day LIKE ?');
-      dailyArgs.push(`${period.month}-%`);
     }
     if (period.hour) {
       bucketWhere.push(period.hour.length > 13 ? 'local_hour = ?' : 'substr(local_hour, 1, 13) = ?');
@@ -247,12 +252,8 @@ export class UsageStore {
     ].join(', ');
 
     const selectCols = ['client_id', 'day', 'route', 'model', ...USAGE_COUNTERS].join(', ');
-    const sourceSQL = period.hour
-      ? `SELECT ${selectCols} FROM usage_buckets WHERE ${bucketWhere.join(' AND ')}`
-      : `SELECT ${selectCols} FROM usage_buckets WHERE ${bucketWhere.join(' AND ')}
-         UNION ALL
-         SELECT ${selectCols} FROM legacy_daily_usage WHERE ${dailyWhere.join(' AND ')}`;
-    const sourceArgs = period.hour ? bucketArgs : [...bucketArgs, ...dailyArgs];
+    const sourceSQL = `SELECT ${selectCols} FROM usage_buckets WHERE ${bucketWhere.join(' AND ')}`;
+    const sourceArgs = bucketArgs;
 
     this.db.exec('BEGIN');
     try {
@@ -277,7 +278,6 @@ export class UsageStore {
         routes,
         hourly,
         hourly_coverage: this.hourlyCoverage(period),
-        hourly_legacy_requests: period.hour ? null : totals.requests - hourly.reduce((sum, row) => sum + row.requests, 0),
       };
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -289,7 +289,7 @@ export class UsageStore {
    * Operator-only multi-dimensional query returning (client_id, day, upstream, route, model).
    */
   queryDetailed({ clientIds, period = {}, model, upstream } = {}) {
-    const buildFilter = isBucket => {
+    const buildFilter = () => {
       const clauses = [];
       const args = [];
       if (Array.isArray(clientIds) && clientIds.length) {
@@ -300,7 +300,7 @@ export class UsageStore {
       }
       if (period.date) { clauses.push('day = ?'); args.push(period.date); }
       if (period.month) { clauses.push('day LIKE ?'); args.push(`${period.month}-%`); }
-      if (isBucket && period.hour) {
+      if (period.hour) {
         clauses.push(period.hour.length > 13 ? 'local_hour = ?' : 'substr(local_hour, 1, 13) = ?');
         args.push(period.hour);
       }
@@ -312,20 +312,15 @@ export class UsageStore {
       };
     };
 
-    const bf = buildFilter(true);
-    const df = buildFilter(false);
+    const bf = buildFilter();
     const selectCols = ['client_id', 'day', 'upstream', 'route', 'model', ...USAGE_COUNTERS].join(', ');
     const sums = [
       ...USAGE_COUNTERS.map(name => `COALESCE(SUM(${name}), 0) AS ${name}`),
       `COALESCE(SUM(${OUTPUT_WITH_REASONING_EXPR}), 0) AS output_tokens_with_reasoning`,
     ].join(', ');
 
-    const combinedSQL = period.hour
-      ? `SELECT ${selectCols} FROM usage_buckets ${bf.whereSQL}`
-      : `SELECT ${selectCols} FROM usage_buckets ${bf.whereSQL}
-         UNION ALL
-         SELECT ${selectCols} FROM legacy_daily_usage ${df.whereSQL}`;
-    const combinedArgs = period.hour ? bf.args : [...bf.args, ...df.args];
+    const combinedSQL = `SELECT ${selectCols} FROM usage_buckets ${bf.whereSQL}`;
+    const combinedArgs = bf.args;
 
     this.db.exec('BEGIN');
     try {
@@ -334,9 +329,6 @@ export class UsageStore {
         FROM (${combinedSQL})
         GROUP BY client_id, day, upstream, route, model
         ORDER BY client_id, day, upstream, model, route`).all(...combinedArgs).map(tokenBreakdown);
-      const legacyCount = period.hour
-        ? 0
-        : this.db.prepare(`SELECT COALESCE(SUM(requests), 0) AS cnt FROM legacy_daily_usage ${df.whereSQL}`).get(...df.args).cnt;
       this.db.exec('COMMIT');
 
       return {
@@ -345,7 +337,6 @@ export class UsageStore {
         timezone: this.timezone,
         period,
         hourly_coverage: this.hourlyCoverage(period),
-        hourly_legacy_requests: period.hour ? null : legacyCount,
         rows,
       };
     } catch (err) {

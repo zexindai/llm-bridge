@@ -292,3 +292,45 @@ test('billable output includes thinking tokens reported separately or only via t
     store.close();
   }
 });
+
+test('v1 legacy_daily_usage rows are folded into hourly buckets once and the table is dropped', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = mkdtempSync(join(tmpdir(), 'usage-legacy-'));
+  const path = join(dir, 'usage.sqlite');
+  try {
+    new UsageStore(path, { timezone: 'Europe/Paris' }).close();
+    const raw = new DatabaseSync(path);
+    raw.exec(`CREATE TABLE legacy_daily_usage (client_id TEXT NOT NULL, day TEXT NOT NULL, upstream TEXT NOT NULL, route TEXT NOT NULL,
+      model TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+      interrupted INTEGER NOT NULL DEFAULT 0, upstream_requests INTEGER NOT NULL DEFAULT 0, usage_reports INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0, cached_input_tokens INTEGER NOT NULL DEFAULT 0, cache_write_input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0, reasoning_output_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0,
+      first_request_at TEXT NOT NULL, last_request_at TEXT NOT NULL, PRIMARY KEY (client_id, day, upstream, route, model))`);
+    raw.prepare(`INSERT INTO legacy_daily_usage VALUES (?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?,?, ?,?)`).run(
+      'selfuse', '2026-11-24', 'legacy-gcp', '/v1/responses', 'google/gemini-4-neon',
+      62, 59, 3, 3, 62, 59, 6178875, 4996662, 0, 38578, 29377, 6246830, '2026-11-24T14:29:55.161Z', '2026-11-24T22:01:29.743Z');
+    raw.close();
+
+    const store = new UsageStore(path, { timezone: 'Europe/Paris' });
+    const summary = store.summary('selfuse', { date: '2026-11-24' });
+    assert.equal(summary.totals.requests, 62);
+    assert.equal(summary.totals.input_tokens, 6178875);
+    assert.equal('hourly_legacy_requests' in summary, false);
+    assert.deepEqual(summary.hourly.map(h => [h.local_hour, h.requests]), [['2026-11-24T15+01:00', 62]]);
+    const rows = store.queryDetailed({ period: { date: '2026-11-24' } }).rows;
+    assert.deepEqual(rows.map(r => [r.client_id, r.upstream, r.model, r.requests]), [['selfuse', 'legacy-gcp', 'google/gemini-4-neon', 62]]);
+    store.close();
+
+    const check = new DatabaseSync(path, { readOnly: true });
+    assert.equal(check.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'legacy_daily_usage'").get().n, 0);
+    check.close();
+    const again = new UsageStore(path, { timezone: 'Europe/Paris' });
+    assert.equal(again.summary('selfuse', { date: '2026-11-24' }).totals.requests, 62, 'migration runs once');
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -419,7 +419,6 @@ export function buildCostReport({
     period,
     currency: 'USD',
     hourly_coverage: snapshot.hourly_coverage,
-    hourly_legacy_requests: snapshot.hourly_legacy_requests,
     pricing: pricingMetadata,
     rows: finalizedRows,
     clients: clientSummaries,
