@@ -313,3 +313,41 @@ func TestWriteMidStreamSSEError(t *testing.T) {
 		t.Fatalf("unexpected incomplete frame: %q", got)
 	}
 }
+
+func TestSIWCPayloadClientToolSearch(t *testing.T) {
+	toolSearch := `{"type":"tool_search","execution":"client","description":"Search deferred tools.","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}`
+	out := mustAcceptSIWC(t, "tool_search history", []byte(`{"model":"gpt-5","tools":[`+toolSearch+`],"input":[
+		{"role":"user","content":"use the calendar"},
+		{"type":"tool_search_call","call_id":"ts_1","execution":"client","arguments":{"query":"calendar"},"id":"tsc_1","status":"completed"},
+		{"type":"tool_search_output","call_id":"ts_1","execution":"client","tools":[{"type":"function","name":"calendar_list"},{"type":"namespace","name":"mcp","tools":[{"type":"function","name":"read"}]}]},
+		{"type":"tool_search_call","call_id":"ts_2","arguments":{}}]}`))
+	input := out["input"].([]any)
+	if jsonOf(t, out["tools"]) != `[{"description":"Search deferred tools.","execution":"client","parameters":{"properties":{"query":{"type":"string"}},"type":"object"},"type":"tool_search"}]` ||
+		input[2].(map[string]any)["tools"].([]any)[1].(map[string]any)["type"] != "namespace" {
+		t.Fatalf("unexpected tool_search output: %s", jsonOf(t, out))
+	}
+
+	for name, body := range map[string]string{
+		"server execution":        `"tools":[{"type":"tool_search","execution":"server"}]`,
+		"missing execution":       `"tools":[{"type":"tool_search"}]`,
+		"tool extra key":          `"tools":[{"type":"tool_search","execution":"client","max_results":5}]`,
+		"parameters not object":   `"tools":[{"type":"tool_search","execution":"client","parameters":"q"}]`,
+		"inside namespace":        `"tools":[{"type":"namespace","name":"n","tools":[{"type":"tool_search","execution":"client"}]}]`,
+		"inside additional_tools": `"input":[{"type":"additional_tools","tools":[{"type":"tool_search","execution":"client"}]}]`,
+		"call server execution":   `"input":[{"type":"tool_search_call","call_id":"c","execution":"server","arguments":{}}]`,
+		"call arguments string":   `"input":[{"type":"tool_search_call","call_id":"c","arguments":"calendar"}]`,
+		"call without call_id":    `"input":[{"type":"tool_search_call","arguments":{}}]`,
+		"call extra key":          `"input":[{"type":"tool_search_call","call_id":"c","arguments":{},"name":"x"}]`,
+		"output tools not array":  `"input":[{"type":"tool_search_output","call_id":"c","tools":{}}]`,
+		"output nested search":    `"input":[{"type":"tool_search_output","call_id":"c","tools":[{"type":"tool_search","execution":"client"}]}]`,
+		"output web search":       `"input":[{"type":"tool_search_output","call_id":"c","tools":[{"type":"web_search"}]}]`,
+		"output invalid tool":     `"input":[{"type":"tool_search_output","call_id":"c","tools":[{"type":"function","name":"bad name"}]}]`,
+		"output with arguments":   `"input":[{"type":"tool_search_output","call_id":"c","tools":[],"arguments":{}}]`,
+	} {
+		raw := `{"model":"gpt-5",` + body
+		if !strings.Contains(body, `"input"`) {
+			raw += `,"input":[{"role":"user","content":"hi"}]`
+		}
+		mustRejectSIWC(t, name, []byte(raw+`}`))
+	}
+}

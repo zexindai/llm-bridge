@@ -728,6 +728,61 @@ func validateResponsesItem(raw any) (map[string]any, int, error) {
 		}
 		return out, chars, nil
 
+	case "tool_search_call", "tool_search_output":
+		listKey := "arguments"
+		if itemType == "tool_search_output" {
+			listKey = "tools"
+		}
+		if !keysSubset(item, "type", "call_id", "execution", listKey, "id", "status") {
+			return nil, 0, oidc.NewFailure("invalid_request")
+		}
+		callID, ok := item["call_id"].(string)
+		if !ok || !isNonemptyText(callID) || utf8.RuneCountInString(callID) > 256 {
+			return nil, 0, oidc.NewFailure("invalid_request")
+		}
+		out := map[string]any{"type": itemType, "call_id": callID}
+		if execRaw, hasExec := item["execution"]; hasExec && execRaw != nil {
+			if execRaw != "client" {
+				return nil, 0, oidc.NewFailure("invalid_request")
+			}
+			out["execution"] = "client"
+		}
+		if itemType == "tool_search_call" {
+			args, ok := item["arguments"].(map[string]any)
+			if !ok {
+				return nil, 0, oidc.NewFailure("invalid_request")
+			}
+			if err := checkJSONValue(args, 0); err != nil {
+				return nil, 0, err
+			}
+			out["arguments"] = args
+		} else {
+			rawTools, ok := item["tools"].([]any)
+			if !ok || len(rawTools) > maxTools {
+				return nil, 0, oidc.NewFailure("invalid_request")
+			}
+			found := make([]any, 0, len(rawTools))
+			for _, t := range rawTools {
+				if obj, isObj := t.(map[string]any); isObj {
+					if toolType, _ := obj["type"].(string); toolType == "tool_search" {
+						return nil, 0, oidc.NewFailure("invalid_request")
+					} else if _, isWS := webSearchTypes[toolType]; isWS {
+						return nil, 0, oidc.NewFailure("invalid_request")
+					}
+				}
+				st, err := validateTool(t, false)
+				if err != nil {
+					return nil, 0, err
+				}
+				found = append(found, st)
+			}
+			out["tools"] = found
+		}
+		if err := copyOptionalMeta(item, out, "id", "status"); err != nil {
+			return nil, 0, err
+		}
+		return out, 0, nil
+
 	case "web_search_call":
 		if !keysSubset(item, "type", "id", "status", "action") {
 			return nil, 0, oidc.NewFailure("invalid_request")
@@ -865,6 +920,31 @@ func validateTool(raw any, nested bool) (map[string]any, error) {
 				return nil, oidc.NewFailure("invalid_request")
 			}
 			out["defer_loading"] = b
+		}
+		return out, nil
+
+	case "tool_search":
+		// Client-executed tool search (Codex deferred tools). Server execution needs stored state.
+		if nested || !keysSubset(tool, "type", "execution", "description", "parameters") || tool["execution"] != "client" {
+			return nil, oidc.NewFailure("invalid_request")
+		}
+		out := map[string]any{"type": "tool_search", "execution": "client"}
+		if dRaw, hasD := tool["description"]; hasD && dRaw != nil {
+			d, ok := dRaw.(string)
+			if !ok || !isCleanStr(d, -1) {
+				return nil, oidc.NewFailure("invalid_request")
+			}
+			out["description"] = d
+		}
+		if pRaw, hasP := tool["parameters"]; hasP && pRaw != nil {
+			params, ok := pRaw.(map[string]any)
+			if !ok {
+				return nil, oidc.NewFailure("invalid_request")
+			}
+			if err := checkJSONValue(params, 0); err != nil {
+				return nil, err
+			}
+			out["parameters"] = params
 		}
 		return out, nil
 
