@@ -2,10 +2,10 @@ package authorize
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	_ "embed"
 	"encoding/base64"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"

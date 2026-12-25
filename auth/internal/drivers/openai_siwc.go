@@ -45,39 +45,39 @@ var (
 		"upstream_unavailable":                   {},
 	}
 	knownPlanErrorCodes = map[string]struct{}{
-		"chatpass_v2_invalid_authorization_context": {},
-		"chatpass_v2_scope_not_authorized":          {},
-		"subscription_sharing_invalid_user":         {},
+		"chatpass_v2_invalid_authorization_context":   {},
+		"chatpass_v2_scope_not_authorized":            {},
+		"subscription_sharing_invalid_user":           {},
 		"subscription_sharing_route_not_supported":    {},
 		"subscription_sharing_unsupported_capability": {},
-		"subscription_sharing_usage_limit_exceeded":  {},
-		"subscription_sharing_user_not_eligible":    {},
-		"subscription_sharing_usage_unavailable":    {},
-		"subscription_sharing_user_unavailable":     {},
+		"subscription_sharing_usage_limit_exceeded":   {},
+		"subscription_sharing_user_not_eligible":      {},
+		"subscription_sharing_usage_unavailable":      {},
+		"subscription_sharing_user_unavailable":       {},
 	}
 	siwcErrorMap = map[string]struct {
 		status int
 		action string
 	}{
-		"busy":                                      {http.StatusConflict, "retry_later"},
-		"invalid_request":                           {http.StatusBadRequest, "fix_request"},
-		"invalid_arguments":                         {http.StatusBadRequest, "fix_request"},
-		"forbidden_header":                          {http.StatusBadRequest, "fix_request"},
-		"payload_too_large":                         {http.StatusRequestEntityTooLarge, "fix_request"},
-		"method_not_allowed":                        {http.StatusMethodNotAllowed, "fix_request"},
-		"not_found":                                 {http.StatusNotFound, "fix_request"},
-		"forbidden":                                 {http.StatusForbidden, "forbidden"},
-		"model_not_available":                       {http.StatusBadRequest, "choose_model"},
-		"not_connected":                             {http.StatusUnauthorized, "authorize"},
-		"plan_not_authorized":                       {http.StatusForbidden, "authorize_plan"},
-		"subscription_sharing_usage_limit_exceeded": {http.StatusTooManyRequests, "manage_usage"},
-		"subscription_sharing_usage_unavailable":    {http.StatusServiceUnavailable, "retry_later"},
-		"subscription_sharing_user_unavailable":     {http.StatusServiceUnavailable, "retry_later"},
-		"upstream_unavailable":                      {http.StatusServiceUnavailable, "retry_later"},
-		"subscription_sharing_user_not_eligible":    {http.StatusForbidden, "check_account"},
-		"subscription_sharing_invalid_user":         {http.StatusForbidden, "check_account"},
-		"upstream_forbidden":                        {http.StatusForbidden, "check_account"},
-		"subscription_sharing_route_not_supported":  {http.StatusForbidden, "check_permissions"},
+		"busy":                {http.StatusConflict, "retry_later"},
+		"invalid_request":     {http.StatusBadRequest, "fix_request"},
+		"invalid_arguments":   {http.StatusBadRequest, "fix_request"},
+		"forbidden_header":    {http.StatusBadRequest, "fix_request"},
+		"payload_too_large":   {http.StatusRequestEntityTooLarge, "fix_request"},
+		"method_not_allowed":  {http.StatusMethodNotAllowed, "fix_request"},
+		"not_found":           {http.StatusNotFound, "fix_request"},
+		"forbidden":           {http.StatusForbidden, "forbidden"},
+		"model_not_available": {http.StatusBadRequest, "choose_model"},
+		"not_connected":       {http.StatusUnauthorized, "authorize"},
+		"plan_not_authorized": {http.StatusForbidden, "authorize_plan"},
+		"subscription_sharing_usage_limit_exceeded":   {http.StatusTooManyRequests, "manage_usage"},
+		"subscription_sharing_usage_unavailable":      {http.StatusServiceUnavailable, "retry_later"},
+		"subscription_sharing_user_unavailable":       {http.StatusServiceUnavailable, "retry_later"},
+		"upstream_unavailable":                        {http.StatusServiceUnavailable, "retry_later"},
+		"subscription_sharing_user_not_eligible":      {http.StatusForbidden, "check_account"},
+		"subscription_sharing_invalid_user":           {http.StatusForbidden, "check_account"},
+		"upstream_forbidden":                          {http.StatusForbidden, "check_account"},
+		"subscription_sharing_route_not_supported":    {http.StatusForbidden, "check_permissions"},
 		"subscription_sharing_unsupported_capability": {http.StatusForbidden, "check_permissions"},
 		"chatpass_v2_scope_not_authorized":            {http.StatusForbidden, "check_permissions"},
 		"chatpass_v2_invalid_authorization_context":   {http.StatusForbidden, "check_permissions"},
@@ -207,10 +207,10 @@ func newOpenAISIWCDriver(up *config.Upstream, slotDir string, opts RegistryOptio
 	}, nil
 }
 
-func (d *openAISIWCDriver) Slot() string       { return d.upstream.Slot }
-func (d *openAISIWCDriver) Protocol() string   { return d.upstream.Protocol }
-func (d *openAISIWCDriver) AuthType() string   { return d.upstream.Auth.Type }
-func (d *openAISIWCDriver) Visibility() string { return d.upstream.Visibility }
+func (d *openAISIWCDriver) Slot() string        { return d.upstream.Slot }
+func (d *openAISIWCDriver) Protocol() string    { return d.upstream.Protocol }
+func (d *openAISIWCDriver) AuthType() string    { return d.upstream.Auth.Type }
+func (d *openAISIWCDriver) Visibility() string  { return d.upstream.Visibility }
 func (d *openAISIWCDriver) Store() *store.Store { return d.store }
 
 func (d *openAISIWCDriver) CheckStorage() error {

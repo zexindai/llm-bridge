@@ -164,7 +164,7 @@ func TestProxyPreservesCompressedStreamsAndRedactsErrorBodies(t *testing.T) {
 		case "/err-gzip":
 			var buf bytes.Buffer
 			gw := gzip.NewWriter(&buf)
-			_, _ = gw.Write([]byte(`{"error":{"message":"leaked `+secretLong+`"}}`))
+			_, _ = gw.Write([]byte(`{"error":{"message":"leaked ` + secretLong + `"}}`))
 			_ = gw.Close()
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("Content-Type", "application/json")
@@ -174,7 +174,7 @@ func TestProxyPreservesCompressedStreamsAndRedactsErrorBodies(t *testing.T) {
 			var buf zlib.Writer
 			var raw bytes.Buffer
 			buf.Reset(&raw)
-			_, _ = buf.Write([]byte(`{"error":"bad `+secretShort+`"}`))
+			_, _ = buf.Write([]byte(`{"error":"bad ` + secretShort + `"}`))
 			_ = buf.Close()
 			w.Header().Set("Content-Encoding", "deflate")
 			w.Header().Set("Content-Type", "application/json")

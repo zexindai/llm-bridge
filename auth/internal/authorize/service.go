@@ -20,12 +20,12 @@ import (
 )
 
 const (
-	DefaultPort           = 18769
-	DefaultLifetime       = time.Hour
-	OperatorSocketName    = "authorize-op.sock"
-	DefaultRuntimeDir     = "/run/llm-bridge-auth-op"
-	RuntimeDirEnv         = "LLM_BRIDGE_AUTH_RUNTIME_DIR"
-	ReauthorizeEnv        = "LLM_BRIDGE_REAUTHORIZE"
+	DefaultPort        = 18769
+	DefaultLifetime    = time.Hour
+	OperatorSocketName = "authorize-op.sock"
+	DefaultRuntimeDir  = "/run/llm-bridge-auth-op"
+	RuntimeDirEnv      = "LLM_BRIDGE_AUTH_RUNTIME_DIR"
+	ReauthorizeEnv     = "LLM_BRIDGE_REAUTHORIZE"
 )
 
 var (
