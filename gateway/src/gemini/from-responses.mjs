@@ -1,7 +1,7 @@
 import { invalid, unsupported } from '../standard/errors.mjs';
 import { object } from '../utils.mjs';
 import { developerParts, functionResponsePart, pushTurn, responsesContentParts } from './content.mjs';
-import { SKIP_THOUGHT_SIGNATURE, openTurnState, unwrapLegacyCallId } from './state.mjs';
+import { SKIP_THOUGHT_SIGNATURE, openTurnState } from './state.mjs';
 import { geminiThinking } from './thinking.mjs';
 import { geminiTools } from './tools.mjs';
 import { clientCallArguments, clientCallTypes, clientOutputResult, clientOutputTypes } from '../shared/client-tools.mjs';
@@ -39,7 +39,7 @@ function parseCallArgs(item, path) {
   return parsed;
 }
 
-function restoreModelTurn(turnEntries, { contents, toolPlan, callMeta, usedWireIds, context }) {
+function restoreModelTurn(turnEntries, { contents, toolPlan, callMeta, context }) {
   const entries = turnEntries.map(entry => {
     const type = entry.item.type ?? 'message';
     if (type === 'reasoning') {
@@ -137,13 +137,9 @@ function restoreModelTurn(turnEntries, { contents, toolPlan, callMeta, usedWireI
         wireId = bound.uid;
         sig = bound.sig;
       } else {
-        const unwrapped = unwrapLegacyCallId(entry.item.call_id);
-        wireId = unwrapped !== entry.item.call_id && usedWireIds.has(unwrapped)
-          ? entry.item.call_id
-          : unwrapped;
+        wireId = entry.item.call_id;
         if (!hasRealCallSig) sig = SKIP_THOUGHT_SIGNATURE;
       }
-      if (wireId !== undefined) usedWireIds.add(wireId);
       callMeta.set(entry.item.call_id, { wireName: entry.wireName, wireId });
       modelParts.push({
         functionCall: {
@@ -194,13 +190,12 @@ export function responsesToGemini(effective, { canonicalModel, protocol, clientK
 
   const contents = [];
   const callMeta = new Map();
-  const usedWireIds = new Set();
   const context = { key: clientKey, model: canonicalModel, protocol };
   let turnEntries = [];
 
   const flushModelTurn = () => {
     if (!turnEntries.length) return;
-    restoreModelTurn(turnEntries, { contents, toolPlan, callMeta, usedWireIds, context });
+    restoreModelTurn(turnEntries, { contents, toolPlan, callMeta, context });
     turnEntries = [];
   };
 

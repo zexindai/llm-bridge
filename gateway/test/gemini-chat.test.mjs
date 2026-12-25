@@ -12,7 +12,6 @@ import { validateChat } from '../src/standard/chat-schema.mjs';
 import { chatToGemini } from '../src/gemini/from-chat.mjs';
 import { GeminiChatStream, fromGeminiChatResponse } from '../src/gemini/to-chat.mjs';
 import { SKIP_THOUGHT_SIGNATURE, openChatToolId } from '../src/gemini/state.mjs';
-import { providerCallId, sealProviderState } from '../src/shared/provider-state.mjs';
 
 const HYDROGEN = 'google/gemini-4-hydrogen';
 const NEON = 'google/gemini-4-neon';
@@ -194,7 +193,7 @@ test('Gemini Chat serial tool calling filters cross-chunk and partialArgs/willCo
   assert.equal(s2.drain().some(c => c.usage), false);
 });
 
-test('Gemini Chat grounding produces nested url_citation with UTF-8 byte -> code point offsets and unwraps legacy gcp_call_', () => {
+test('Gemini Chat grounding produces nested url_citation with UTF-8 byte -> code point offsets and passes unknown call ids through', () => {
   const payload = {
     candidates: [{
       index: 0, finishReason: 'STOP',
@@ -218,9 +217,8 @@ test('Gemini Chat grounding produces nested url_citation with UTF-8 byte -> code
     url_citation: { url: 'https://example.org/cat', title: 'Cat', start_index: 2, end_index: 3 },
   }]);
 
-  // Legacy gcp_call_ unwraps cleanly to original short id + placeholder signature.
-  const old = sealProviderState({ google: { thought_signature: 'OLD' } }, { key: KEY, model: HYDROGEN, callId: 'orig1', name: 'lookup' });
-  const legacyId = providerCallId('orig1', old);
+  // An unsealed call id (such as a v1 gcp_call_ id) passes through unchanged with the placeholder signature.
+  const legacyId = 'gcp_call_' + 'x'.repeat(3000);
   const req = chatToGemini(validateChat({
     model: HYDROGEN,
     messages: [
@@ -229,9 +227,9 @@ test('Gemini Chat grounding produces nested url_citation with UTF-8 byte -> code
       { role: 'tool', tool_call_id: legacyId, content: 'ok' },
     ],
   }), { canonicalModel: HYDROGEN, protocol: 'ai-platform', clientKey: KEY }).request;
-  assert.equal(req.contents[1].parts[0].functionCall.id, 'orig1');
+  assert.equal(req.contents[1].parts[0].functionCall.id, legacyId);
   assert.equal(req.contents[1].parts[0].thoughtSignature, SKIP_THOUGHT_SIGNATURE);
-  assert.equal(req.contents[2].parts[0].functionResponse.id, 'orig1');
+  assert.equal(req.contents[2].parts[0].functionResponse.id, legacyId);
 });
 
 test('HTTP/UDS: Chat to Gemini validates strictly, degrades llmb2c_ on cross-protocol fallback, and records usage without double-counting', async t => {

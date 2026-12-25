@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toChatRequest } from '../src/openai-chat/from-responses.mjs';
 import { validateResponses } from '../src/standard/responses-schema.mjs';
-import { providerCallId } from '../src/shared/provider-state.mjs';
 import { ResponsesStream, fromChatResponse } from '../src/openai-chat/to-responses.mjs';
 
 const HYDROGEN = 'google/gemini-4-hydrogen';
@@ -19,7 +18,7 @@ test('MaaS Responses translation reads only standard fields and rejects what Cha
   assert.equal(chat.extra_body, undefined);
 
   // Non-standard nested fields and upstream-executed history are not forwarded.
-  const legacyId = providerCallId('call_up', 'gcp1_opaque');
+  const legacyId = 'gcp_call_opaque';
   const { chat: history } = translate({
     input: [
       { role: 'user', content: 'hi', extra_content: { google: { x: 1 } } },
@@ -33,8 +32,8 @@ test('MaaS Responses translation reads only standard fields and rejects what Cha
   });
   assert.deepEqual(history.messages, [
     { role: 'user', content: 'hi' },
-    { role: 'assistant', content: null, tool_calls: [{ id: 'call_up', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
-    { role: 'tool', tool_call_id: 'call_up', content: 'ok' },
+    { role: 'assistant', content: null, tool_calls: [{ id: legacyId, type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: legacyId, content: 'ok' },
     { role: 'assistant', content: [{ type: 'text', text: 'no' }] },
   ]);
 

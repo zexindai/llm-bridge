@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validateSearchOptions } from './search.mjs';
 import { ResponsesError } from '../standard/errors.mjs';
-import { unwrapProviderCallId } from '../shared/provider-state.mjs';
 import { clientCallArguments, clientCallTypes, clientOutputResult, clientOutputTypes, clientToolFunction, clientTools } from '../shared/client-tools.mjs';
 import { object } from '../utils.mjs';
 
@@ -91,7 +90,7 @@ export function toChatRequest(body) {
       // Client-executed standard tools travel as Chat function calls with fixed names (DESIGN §7).
       const callId = string(item.call_id, `${path}.call_id`);
       requireValue(callId.length > 0 && !callIds.has(callId), 'Tool call IDs must be nonempty and unique.', `${path}.call_id`);
-      const call = { id: unwrapProviderCallId(callId), type: 'function',
+      const call = { id: callId, type: 'function',
         function: { name: clientCallTypes.get(type), arguments: JSON.stringify(clientCallArguments(item)) } };
       (assistant().tool_calls ??= []).push(call);
       callIds.add(callId);
@@ -107,10 +106,9 @@ export function toChatRequest(body) {
       const name = string(item.name, `${path}.name`);
       if (item.namespace != null) requireValue(typeof item.namespace === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(item.namespace), 'Invalid tool namespace.', `${path}.namespace`);
       const wireName = functionName(name, item.namespace);
-      // Call ids are opaque; a legacy gcp_call_ id carries Gemini state that a MaaS upstream cannot use.
       const call = type === 'custom_tool_call'
-        ? { id: unwrapProviderCallId(callId), type: 'custom', custom: { name: wireName, input: string(item.input, `${path}.input`) } }
-        : { id: unwrapProviderCallId(callId), type: 'function', function: { name: wireName, arguments: string(item.arguments, `${path}.arguments`) } };
+        ? { id: callId, type: 'custom', custom: { name: wireName, input: string(item.input, `${path}.input`) } }
+        : { id: callId, type: 'function', function: { name: wireName, arguments: string(item.arguments, `${path}.arguments`) } };
       (assistant().tool_calls ??= []).push(call);
       callIds.add(callId);
       pending.set(callId, { type, upstreamId: call.id });

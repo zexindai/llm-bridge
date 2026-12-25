@@ -1,5 +1,4 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { unwrapProviderCallId } from '../shared/provider-state.mjs';
 import { object } from '../utils.mjs';
 
 export const SKIP_THOUGHT_SIGNATURE = 'skip_thought_signature_validator';
@@ -86,10 +85,6 @@ export function openTurnState(value, { key, model, protocol, limit = MAX_TURN_ST
   }
 }
 
-export function unwrapLegacyCallId(callId) {
-  return unwrapProviderCallId(callId);
-}
-
 function sealWithAAD(buf, key, model, protocol) {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', keyFor(key), nonce);
@@ -131,7 +126,7 @@ export function sealChatToolId({ callId, upstreamId, name, sig }, { key, model, 
 export function openChatToolId(value, { key, model, protocol, name, limit = CHAT_CALL_LIMIT } = {}) {
   if (typeof value !== 'string') return { callId: value, matched: false };
   if (!value.startsWith(CHAT_CALL_PREFIX)) {
-    return { callId: unwrapLegacyCallId(value), matched: false };
+    return { callId: value, matched: false };
   }
   try {
     if (value.length > limit * 2) return { callId: value, matched: false };

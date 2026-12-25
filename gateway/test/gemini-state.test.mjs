@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateResponses } from '../src/standard/responses-schema.mjs';
-import { providerCallId, sealProviderState } from '../src/shared/provider-state.mjs';
 import { MAX_TURN_STATE_BYTES, SKIP_THOUGHT_SIGNATURE, createStateSealer, openTurnState } from '../src/gemini/state.mjs';
 import { responsesToGemini } from '../src/gemini/from-responses.mjs';
 import { GeminiResponsesStream, fromGeminiResponse } from '../src/gemini/to-responses.mjs';
@@ -49,8 +48,7 @@ test('llmb2 state sealer roundtrips, binds key/model/protocol AAD, and rejects f
   // Tamper a middle character: the last base64url character may hold only padding bits.
   const mid = Math.floor(token.length / 2);
   assert.equal(openTurnState(token.slice(0, mid) + (token[mid] === 'A' ? 'B' : 'A') + token.slice(mid + 1), ctx()), null);
-  const gcp1 = sealProviderState({ google: { thought_signature: 'SIG-1' } }, { key: KEY, model: MODEL, callId: 'c1', name: 'lookup' });
-  assert.equal(openTurnState(gcp1, ctx()), null);
+  assert.equal(openTurnState('gcp1_' + Buffer.alloc(64, 1).toString('base64url'), ctx()), null);
   assert.equal(openTurnState('not-a-token', ctx()), null);
 });
 
@@ -175,7 +173,7 @@ test('B2 matrix: summary+call merge, state-only before call, parallel calls, tex
   assert.deepEqual(unsigned.output.map(i => i.type), ['message']);
 });
 
-test('B2 replay enforces turn isolation, stateless fallbacks, and legacy gcp_call_ unwrapping', () => {
+test('B2 replay enforces turn isolation, stateless fallbacks, and opaque unsealed call ids', () => {
   const seal = createStateSealer(ctx());
   const textState = {
     type: 'reasoning', summary: [],
@@ -218,16 +216,15 @@ test('B2 replay enforces turn isolation, stateless fallbacks, and legacy gcp_cal
   const renamed = replay([callState, { ...callItem, name: 'other' }], answer);
   assert.equal(renamed.contents[1].parts[0].thoughtSignature, SKIP_THOUGHT_SIGNATURE);
 
-  // Legacy Codex gcp_call_ id unwraps to original id and fills placeholder signature.
-  const oldState = sealProviderState({ google: { thought_signature: 'OLD-SIG' } }, { key: KEY, model: MODEL, callId: 'orig_1', name: 'lookup' });
-  const legacyId = providerCallId('orig_1', oldState);
+  // An unsealed call id (such as a v1 gcp_call_ id) is sent unchanged with the placeholder signature.
+  const legacyId = 'gcp_call_' + 'y'.repeat(3000);
   const gLegacy = replay(
     [{ type: 'function_call', call_id: legacyId, name: 'lookup', arguments: '{}' }],
     [{ type: 'function_call_output', call_id: legacyId, output: 'done' }],
   );
-  assert.equal(gLegacy.contents[1].parts[0].functionCall.id, 'orig_1');
+  assert.equal(gLegacy.contents[1].parts[0].functionCall.id, legacyId);
   assert.equal(gLegacy.contents[1].parts[0].thoughtSignature, SKIP_THOUGHT_SIGNATURE);
-  assert.equal(gLegacy.contents[2].parts[0].functionResponse.id, 'orig_1');
+  assert.equal(gLegacy.contents[2].parts[0].functionResponse.id, legacyId);
 
   // web_search_call and code_interpreter_call restore raw parts when sealed, skip otherwise.
   const serverOut = fromGeminiResponse({
