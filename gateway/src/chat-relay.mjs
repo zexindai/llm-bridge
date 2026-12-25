@@ -1,5 +1,5 @@
 import { pipeline } from 'node:stream';
-import { readAuthorizedChatBody } from './model-access.mjs';
+import { readChatBody } from './chat-body.mjs';
 import { reasoningFields, reasoningObserver, requestShape } from './reasoning-diagnostics.mjs';
 import { usageObserver } from './usage-observer.mjs';
 import { embeddingModels } from './embeddings.mjs';
@@ -81,7 +81,7 @@ export async function relayChat(req, res, config, {
   res.once('error', cancel);
 
   try {
-    const { bytes, chat } = await readAuthorizedChatBody(req, null);
+    const { bytes, chat } = await readChatBody(req);
     if (stopped) return;
 
     const routeMatch = policy.resolve(client.clientId, chat?.model);

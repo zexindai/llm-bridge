@@ -7,12 +7,6 @@ const decoders = new Map([
   ['gzip', promisify(gunzip)], ['deflate', promisify(inflate)], ['br', promisify(brotliDecompress)],
 ]);
 
-export function assertModelAllowed(model, allowedModels) {
-  if (!allowedModels) return;
-  if (typeof model !== 'string' || !model.length) throw new ResponsesError('model is required.', 'model');
-  if (!allowedModels.has(model)) throw new ResponsesError('This Bridge key cannot access the requested model.', 'model', 'model_not_allowed', 403);
-}
-
 /**
  * Return true when a JSON text that already parsed as an object repeats a top-level key.
  * JSON.parse keeps the last duplicate, but the original bytes are forwarded unchanged,
@@ -52,9 +46,9 @@ export function hasDuplicateTopLevelKey(text) {
   return false;
 }
 
-// Restricted Chat requests must be checked before any bytes reach Google.
-// Inspect a bounded decoded copy, then forward the original bytes and headers.
-export async function readAuthorizedChatBody(req, allowedModels, onModel = () => {}) {
+// Read a Chat request body: validate a bounded decoded copy (JSON, no repeated top-level keys)
+// before any bytes reach an upstream, and return the original bytes for raw relays.
+export async function readChatBody(req) {
   const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
   if (type && type !== 'application/json') throw new ResponsesError('Content-Type must be application/json.', null, 'unsupported_media_type', 415);
   const encoding = (req.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
@@ -74,7 +68,5 @@ export async function readAuthorizedChatBody(req, allowedModels, onModel = () =>
   if (chat !== null && typeof chat === 'object' && !Array.isArray(chat) && hasDuplicateTopLevelKey(text)) {
     throw new ResponsesError('Request JSON must not repeat top-level keys.', null, 'duplicate_json_key');
   }
-  onModel(chat?.model);
-  assertModelAllowed(chat?.model, allowedModels);
   return { bytes, chat };
 }

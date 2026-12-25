@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { loadConfig } from '../src/config.mjs';
-import { hasDuplicateTopLevelKey } from '../src/model-access.mjs';
+import { hasDuplicateTopLevelKey } from '../src/chat-body.mjs';
 import { createBridgeServer } from '../src/relay.mjs';
 import { UsageStore } from '../src/usage.mjs';
 import { openChatToolId } from '../src/gemini/state.mjs';
