@@ -5,6 +5,25 @@ import { json, object, redact } from '../utils.mjs';
 
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
+// The request body sent to auth for a ChatGPT Responses passthrough: the client's body as-is,
+// except for the upstream model and two standard forms the ChatGPT upstream rejects (verified
+// 2026-12-24/25), each sent in its equivalent accepted form:
+// - a string input ("Input must be a list") becomes one user message;
+// - a system message ("System messages are not allowed") becomes a developer message.
+export function toChatGPTBody(body, upstreamModel) {
+  let input = body.input;
+  if (typeof input === 'string') {
+    input = [{ type: 'message', role: 'user', content: input }];
+  } else if (Array.isArray(input) && input.some(isSystemMessage)) {
+    input = input.map(item => (isSystemMessage(item) ? { ...item, role: 'developer' } : item));
+  }
+  return { ...body, model: upstreamModel, ...(input !== body.input ? { input } : {}) };
+}
+
+function isSystemMessage(item) {
+  return item !== null && typeof item === 'object' && (item.type === undefined || item.type === 'message') && item.role === 'system';
+}
+
 const SIWC_ERROR_MESSAGES = {
   busy: 'Upstream subscription concurrency limit reached; retry later.',
   invalid_request: 'Invalid request payload for Responses upstream.',

@@ -8,7 +8,7 @@ import { ResponsesError, errorBody, normalizeUpstreamError } from './standard/er
 import { validateResponses } from './standard/responses-schema.mjs';
 import { ResponsesStream, fromChatResponse } from './openai-chat/to-responses.mjs';
 import { toChatRequest } from './openai-chat/from-responses.mjs';
-import { forwardResponses } from './chatgpt/passthrough.mjs';
+import { forwardResponses, toChatGPTBody } from './chatgpt/passthrough.mjs';
 import { responsesToGemini } from './gemini/from-responses.mjs';
 import { GeminiResponsesStream, fromGeminiResponse } from './gemini/to-responses.mjs';
 import { createGeminiTransport, isGeminiNativeRoute } from './gemini/transport.mjs';
@@ -105,13 +105,7 @@ export async function relayResponses(req, res, config, {
         throw new ResponsesError('stream must be a boolean.', 'stream');
       }
       const clientStream = body.stream === true;
-      // Pass through as-is except for the upstream model and the standard string-input
-      // shorthand, which auth only accepts in its equivalent one-user-message form.
-      const outboundBody = {
-        ...body,
-        model: routeMatch.upstreamModel,
-        ...(typeof body.input === 'string' ? { input: [{ type: 'message', role: 'user', content: body.input }] } : {}),
-      };
+      const outboundBody = toChatGPTBody(body, routeMatch.upstreamModel);
       const payloadBytes = Buffer.from(JSON.stringify(outboundBody));
 
       setUpstream?.(routeMatch.upstreamSlot);
