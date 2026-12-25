@@ -334,3 +334,33 @@ test('v1 legacy_daily_usage rows are folded into hourly buckets once and the tab
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mixed-slot batches price only paid tokens and roll back all buckets on a write failure', t => {
+  const store = new UsageStore(':memory:');
+  t.after(() => store.close());
+  const paid = 'google-ai-platform';
+  const free = 'free-tier-studio';
+  const model = 'google/gemini-embedding-001';
+  const cfg = loadConfig({}, { upstreams: UPSTREAMS, routes: ROUTES, codexModels: { models: [] }, requireClientKeys: false });
+  const batch = {
+    clientId: 'selfuse', upstream: free, route: '/v1/embeddings', model,
+    success: true, upstreamCalled: true, at: new Date('2026-12-01T10:00:00Z'),
+    usageBySlot: new Map([
+      [paid, normalizeUsage({ input_tokens: 1000 })],
+      [free, normalizeUsage({ input_tokens: 500 })],
+    ]),
+  };
+  store.record(batch);
+  const snapshot = store.queryDetailed();
+  const report = stripInternalBigInts(buildCostReport({
+    snapshot, clients: cfg.clients, upstreams: cfg.upstreams, pricingDir, nonzero: true,
+  }));
+  const paidRow = report.rows.find(r => r.upstream === paid && r.model === model);
+  const freeRow = report.rows.find(r => r.upstream === free && r.model === model);
+  assert.deepEqual([paidRow.requests, paidRow.tokens.input, paidRow.estimated_cost_usd], [0, 1000, '0.00015']);
+  assert.deepEqual([freeRow.requests, freeRow.tokens.input, freeRow.estimated_cost_usd], [1, 500, null]);
+  store.db.exec(`CREATE TRIGGER reject_paid BEFORE INSERT ON usage_buckets
+    WHEN NEW.upstream = 'google-ai-platform' BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+  assert.throws(() => store.record(batch), /write failed/);
+  assert.deepEqual(store.queryDetailed().rows, snapshot.rows);
+});

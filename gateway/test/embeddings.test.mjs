@@ -255,3 +255,14 @@ test('partial batch failure keeps earlier usage without assigning it to the fail
   ]);
   assert.equal(f.usageStore.summary('lab').totals.requests_without_usage, 1);
 });
+
+test('a full Studio batch reuses the request signal across all 64 calls', async t => {
+  const f = await startFixture(t, (call, res) => {
+    res.end(call.url.endsWith(':countTokens') ? '{"totalTokens":3}' : '{"embedding":{"values":[0.5]}}');
+  });
+  const result = await f.post({ model: 'gemini-embedding-001', input: Array(32).fill('one'), dimensions: 1 });
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).usage.total_tokens, 96);
+  assert.equal(f.calls.length, 64);
+  assert.equal(f.usageStore.summary('lab').totals.requests, 1);
+});

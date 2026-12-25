@@ -127,10 +127,10 @@ async function startUDSAuth(t, handler) {
   return { socketPath, calls, server };
 }
 
-async function startGateway(t, socketPath, { diagnostics = false, usageStore, routes = ROUTES } = {}) {
+async function startGateway(t, socketPath, { diagnostics = false, usageStore, routes = ROUTES, idleTimeoutMs } = {}) {
   const logs = [];
   const recorded = Promise.withResolvers();
-  const config = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes, codexModels: CODEX_MODELS });
+  const config = loadConfig({ ...ENV, AUTH_SOCKET: socketPath, IDLE_TIMEOUT_MS: idleTimeoutMs?.toString() }, { upstreams: UPSTREAMS, routes, codexModels: CODEX_MODELS });
   const gw = createBridgeServer(config, {
     log: e => { logs.push(e); if (e.route) recorded.resolve(e); },
     reasoningDiagnosticsEnabled: () => diagnostics,
@@ -622,4 +622,20 @@ test('a truncated raw MaaS stream fails the client read and is never counted as 
   assert.equal((await gw.recorded).fault, 'upstream_stream_error');
   const { totals } = usageStore.summary('selfuse');
   assert.deepEqual([totals.requests, totals.interrupted, totals.failures], [1, 1, 1]);
+});
+
+test('idle timeout before headers stops the upstream and returns a single 504', { timeout: 5000 }, async t => {
+  const closed = Promise.withResolvers();
+  const auth = await startUDSAuth(t, (_call, _req, res) => {
+    res.once('close', () => closed.resolve(res.writableEnded));
+  });
+  const gw = await startGateway(t, auth.socketPath, { idleTimeoutMs: 100 });
+  const result = await fetch(`http://127.0.0.1:${gw.port}/v1/responses`, {
+    method: 'POST', headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SHARED}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: ARGON, input: 'test' }),
+  });
+  assert.equal(result.status, 504);
+  assert.equal((await result.json()).error.code, 'upstream_timeout');
+  assert.equal(await closed.promise, false);
+  assert.deepEqual(gw.logs.map(l => l.fault), ['upstream_timeout']);
 });
