@@ -1,0 +1,18 @@
+{
+  "description": "OpenAI SDK with a string input",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "input": "Hello"
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  }
+}

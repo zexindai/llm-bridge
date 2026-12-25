@@ -1,0 +1,118 @@
+{
+  "description": "Codex 0.180 with client-executed tool_search (deferred tools)",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "stream": true,
+    "store": false,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Use the calendar tool."
+          }
+        ]
+      },
+      {
+        "type": "tool_search_call",
+        "call_id": "ts_1",
+        "execution": "client",
+        "arguments": {
+          "query": "calendar"
+        }
+      },
+      {
+        "type": "tool_search_output",
+        "call_id": "ts_1",
+        "execution": "client",
+        "tools": [
+          {
+            "type": "function",
+            "name": "calendar_list",
+            "description": "List events.",
+            "parameters": {
+              "type": "object",
+              "properties": {}
+            },
+            "strict": false
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "tool_search",
+        "execution": "client",
+        "description": "Search deferred tools.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "stream": true,
+    "store": false,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Use the calendar tool."
+          }
+        ]
+      },
+      {
+        "type": "tool_search_call",
+        "call_id": "ts_1",
+        "execution": "client",
+        "arguments": {
+          "query": "calendar"
+        }
+      },
+      {
+        "type": "tool_search_output",
+        "call_id": "ts_1",
+        "execution": "client",
+        "tools": [
+          {
+            "type": "function",
+            "name": "calendar_list",
+            "description": "List events.",
+            "parameters": {
+              "type": "object",
+              "properties": {}
+            },
+            "strict": false
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "tool_search",
+        "execution": "client",
+        "description": "Search deferred tools.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

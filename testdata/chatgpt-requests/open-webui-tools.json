@@ -1,0 +1,104 @@
+{
+  "description": "Open WebUI (Responses connection), first tool round",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "instructions": "You are a helpful assistant.",
+    "stream": true,
+    "reasoning": {
+      "effort": "medium",
+      "summary": "auto"
+    },
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What time is it?"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_current_timestamp",
+        "description": "Get the current date and time.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "strict": false
+      },
+      {
+        "type": "function",
+        "name": "search_web",
+        "description": "Search the web.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        "strict": false
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "instructions": "You are a helpful assistant.",
+    "stream": true,
+    "reasoning": {
+      "effort": "medium",
+      "summary": "auto"
+    },
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What time is it?"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_current_timestamp",
+        "description": "Get the current date and time.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "strict": false
+      },
+      {
+        "type": "function",
+        "name": "search_web",
+        "description": "Search the web.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        "strict": false
+      }
+    ]
+  }
+}

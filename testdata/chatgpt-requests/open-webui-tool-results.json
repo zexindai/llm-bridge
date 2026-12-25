@@ -1,0 +1,132 @@
+{
+  "description": "Open WebUI, follow-up round with tool results and no reasoning items",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "instructions": "You are a helpful assistant.",
+    "stream": true,
+    "reasoning": {
+      "effort": "medium",
+      "summary": "auto"
+    },
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What time is it?"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "call_id": "call_abc",
+        "name": "get_current_timestamp",
+        "arguments": "{}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_abc",
+        "output": "{\"current_datetime\":\"2026-12-25T10:00:00+08:00\"}"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "It is 10:00."
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Thanks"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_current_timestamp",
+        "description": "Get the current date and time.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "strict": false
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "instructions": "You are a helpful assistant.",
+    "stream": true,
+    "reasoning": {
+      "effort": "medium",
+      "summary": "auto"
+    },
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What time is it?"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "call_id": "call_abc",
+        "name": "get_current_timestamp",
+        "arguments": "{}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_abc",
+        "output": "{\"current_datetime\":\"2026-12-25T10:00:00+08:00\"}"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "It is 10:00."
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Thanks"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_current_timestamp",
+        "description": "Get the current date and time.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "strict": false
+      }
+    ]
+  }
+}

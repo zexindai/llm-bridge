@@ -1,0 +1,46 @@
+{
+  "description": "Open WebUI, user message with an uploaded image",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "stream": true,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What colour is this?"
+          },
+          {
+            "type": "input_image",
+            "image_url": "data:image/png;base64,iVBORw0KGgo=",
+            "detail": "auto"
+          }
+        ]
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "stream": true,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What colour is this?"
+          },
+          {
+            "type": "input_image",
+            "image_url": "data:image/png;base64,iVBORw0KGgo=",
+            "detail": "auto"
+          }
+        ]
+      }
+    ]
+  }
+}

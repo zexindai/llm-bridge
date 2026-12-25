@@ -1,0 +1,280 @@
+{
+  "description": "Codex 0.180 (after the gateway Codex layer removes client_metadata)",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "instructions": "You are Codex, a coding agent.",
+    "store": false,
+    "stream": true,
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+      "effort": "medium",
+      "summary": "auto"
+    },
+    "text": {
+      "verbosity": "low"
+    },
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "019b5c1e-thread",
+    "input": [
+      {
+        "type": "message",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<permissions instructions>sandbox</permissions instructions>"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Fix the failing test."
+          }
+        ]
+      },
+      {
+        "type": "reasoning",
+        "summary": [
+          {
+            "type": "summary_text",
+            "text": "Looking at the test."
+          }
+        ],
+        "encrypted_content": "gAAAAABopaque"
+      },
+      {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "shell_command",
+        "arguments": "{\"command\":\"npm test\"}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_1",
+        "output": "1 failing"
+      },
+      {
+        "type": "custom_tool_call",
+        "call_id": "call_2",
+        "name": "apply_patch",
+        "input": "*** Begin Patch\n*** End Patch"
+      },
+      {
+        "type": "custom_tool_call_output",
+        "call_id": "call_2",
+        "output": "Success. Updated the following files:"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "phase": "final_answer",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Fixed."
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "shell_command",
+        "description": "Run a shell command.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        "strict": false
+      },
+      {
+        "type": "custom",
+        "name": "apply_patch",
+        "description": "Apply a patch.",
+        "format": {
+          "type": "grammar",
+          "syntax": "lark",
+          "definition": "start: begin_patch"
+        }
+      },
+      {
+        "type": "namespace",
+        "name": "web",
+        "description": "Web tools.",
+        "tools": [
+          {
+            "type": "function",
+            "name": "run",
+            "description": "Open or search the web.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "q": {
+                  "type": "string"
+                }
+              }
+            },
+            "strict": false
+          }
+        ]
+      },
+      {
+        "type": "web_search",
+        "external_web_access": true
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "instructions": "You are Codex, a coding agent.",
+    "store": false,
+    "stream": true,
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+      "effort": "medium",
+      "summary": "auto"
+    },
+    "text": {
+      "verbosity": "low"
+    },
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "019b5c1e-thread",
+    "input": [
+      {
+        "type": "message",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<permissions instructions>sandbox</permissions instructions>"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Fix the failing test."
+          }
+        ]
+      },
+      {
+        "type": "reasoning",
+        "summary": [
+          {
+            "type": "summary_text",
+            "text": "Looking at the test."
+          }
+        ],
+        "encrypted_content": "gAAAAABopaque"
+      },
+      {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "shell_command",
+        "arguments": "{\"command\":\"npm test\"}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_1",
+        "output": "1 failing"
+      },
+      {
+        "type": "custom_tool_call",
+        "call_id": "call_2",
+        "name": "apply_patch",
+        "input": "*** Begin Patch\n*** End Patch"
+      },
+      {
+        "type": "custom_tool_call_output",
+        "call_id": "call_2",
+        "output": "Success. Updated the following files:"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "phase": "final_answer",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Fixed."
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "shell_command",
+        "description": "Run a shell command.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ]
+        },
+        "strict": false
+      },
+      {
+        "type": "custom",
+        "name": "apply_patch",
+        "description": "Apply a patch.",
+        "format": {
+          "type": "grammar",
+          "syntax": "lark",
+          "definition": "start: begin_patch"
+        }
+      },
+      {
+        "type": "namespace",
+        "name": "web",
+        "description": "Web tools.",
+        "tools": [
+          {
+            "type": "function",
+            "name": "run",
+            "description": "Open or search the web.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "q": {
+                  "type": "string"
+                }
+              }
+            },
+            "strict": false
+          }
+        ]
+      },
+      {
+        "type": "web_search",
+        "external_web_access": true
+      }
+    ]
+  }
+}

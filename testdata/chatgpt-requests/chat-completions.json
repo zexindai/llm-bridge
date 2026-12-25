@@ -1,0 +1,62 @@
+{
+  "description": "Chat Completions client (system prompt, tools, reasoning_effort)",
+  "endpoint": "chat",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "stream": true,
+    "reasoning_effort": "low",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be terse."
+      },
+      {
+        "role": "user",
+        "content": "What time is it?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_current_timestamp",
+          "description": "Get the current time.",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "store": false,
+    "stream": true,
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": "What time is it?"
+      }
+    ],
+    "instructions": "Be terse.",
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_current_timestamp",
+        "description": "Get the current time.",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "reasoning": {
+      "effort": "low"
+    },
+    "include": [
+      "reasoning.encrypted_content"
+    ]
+  }
+}

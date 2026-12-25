@@ -1,0 +1,30 @@
+{
+  "description": "OpenAI SDK with a system message in input",
+  "endpoint": "responses",
+  "request": {
+    "model": "chatgpt/gpt-6.3-astra",
+    "input": [
+      {
+        "role": "system",
+        "content": "Be terse."
+      },
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "chatgpt_body": {
+    "model": "gpt-6.3-astra",
+    "input": [
+      {
+        "role": "developer",
+        "content": "Be terse."
+      },
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  }
+}
