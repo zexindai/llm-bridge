@@ -1,4 +1,4 @@
-FROM golang:1.24-bookworm AS builder
+FROM golang:1.27-bookworm AS builder
 WORKDIR /src
 COPY auth/go.mod ./
 COPY auth/cmd ./cmd

@@ -22,10 +22,10 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - name: Set up Go 1.24
+      - name: Set up Go 1.27
         uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5
         with:
-          go-version: '1.24'
+          go-version: '1.27'
       - name: Test gateway (Node.js 24)
         run: node --test gateway/test/*.test.mjs
       - name: Check auth formatting (gofmt)
@@ -33,7 +33,7 @@ jobs:
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "Run gofmt -w on:"; echo "$unformatted"; exit 1; fi
-      - name: Test auth (Go 1.24)
+      - name: Test auth (Go 1.27)
         working-directory: auth
         run: go vet ./... && go test -race ./...
 
