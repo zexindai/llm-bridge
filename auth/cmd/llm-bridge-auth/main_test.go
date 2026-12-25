@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"os"
@@ -116,5 +117,30 @@ func TestHealthcheckSubcommand(t *testing.T) {
 	status = http.StatusServiceUnavailable
 	if code := run([]string{"healthcheck", "--app-socket", sockPath}); code != 1 {
 		t.Fatalf("expected exit 1 for 503 healthcheck response, got %d", code)
+	}
+}
+
+func TestServeCleanShutdown(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("TEST_STUDIO_KEY", "test-studio-secret-1234567890")
+	t.Setenv("AUTH_ENV_FILE", "")
+	if err := os.WriteFile(cfg, []byte(`{"version":1,"upstreams":{"test":{"vendor":"google","protocol":"ai-studio","visibility":"shared","auth":{"type":"api_key","secret_env":"TEST_STUDIO_KEY"}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app, admin := filepath.Join(t.TempDir(), "app.sock"), filepath.Join(t.TempDir(), "admin.sock")
+	for _, socket := range []string{app, admin} {
+		if err := os.Chmod(filepath.Dir(socket), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if code := runServeContext(ctx, []string{"--config", cfg, "--app-socket", app, "--admin-socket", admin}); code != 0 {
+		t.Fatalf("serve exited with %d", code)
+	}
+	for _, path := range []string{app, admin} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("socket remains: %s", path)
+		}
 	}
 }

@@ -485,3 +485,45 @@ func TestOAuthRoutesServiceLockConflictAndH8Healthz(t *testing.T) {
 	}
 	respH.Body.Close()
 }
+
+func TestListenerFailureReported(t *testing.T) {
+	for _, name := range []string{"app", "admin"} {
+		t.Run(name, func(t *testing.T) {
+			opts := Options{
+				AppSocket:   filepath.Join(t.TempDir(), "app.sock"),
+				AdminSocket: filepath.Join(t.TempDir(), "admin.sock"),
+				Registry:    buildTestRegistry(t, nil),
+			}
+			for _, socket := range []string{opts.AppSocket, opts.AdminSocket} {
+				if err := os.Chmod(filepath.Dir(socket), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc, err := New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Start(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			ln := svc.appLn
+			if name == "admin" {
+				ln = svc.adminLn
+			}
+			_ = ln.Close()
+			if err := svc.Wait(ctx); err == nil || !strings.Contains(err.Error(), name+" socket") {
+				t.Errorf("missing listener failure: %v", err)
+			}
+			if err := svc.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, socket := range []string{opts.AppSocket, opts.AdminSocket} {
+				if _, err := os.Stat(socket); !os.IsNotExist(err) {
+					t.Errorf("socket remains: %s", socket)
+				}
+			}
+		})
+	}
+}

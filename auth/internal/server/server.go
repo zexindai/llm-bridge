@@ -47,10 +47,11 @@ type Service struct {
 	bound        []boundSocket
 	serviceLocks []*store.ServiceLock
 
-	mu      sync.Mutex
-	started bool
-	closed  bool
-	wg      sync.WaitGroup
+	mu          sync.Mutex
+	started     bool
+	closed      bool
+	wg          sync.WaitGroup
+	serveErrors chan error
 }
 
 // New constructs a dual-socket Service without binding listeners yet.
@@ -61,7 +62,7 @@ func New(opts Options) (*Service, error) {
 	if opts.AppSocket == "" || opts.AdminSocket == "" {
 		return nil, errors.New("app and admin socket paths are required")
 	}
-	return &Service{opts: opts}, nil
+	return &Service{opts: opts, serveErrors: make(chan error, 2)}, nil
 }
 
 // Start validates socket directories, binds app.sock (0660) and admin.sock
@@ -164,17 +165,26 @@ func (s *Service) Start() error {
 	s.serviceLocks = svcLocks
 	s.started = true
 
+	serve := func(name string, srv *http.Server, ln net.Listener) {
+		defer s.wg.Done()
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.serveErrors <- fmt.Errorf("%s socket: %w", name, err)
+		}
+	}
 	s.wg.Add(2)
-	go func() {
-		defer s.wg.Done()
-		_ = s.appServer.Serve(s.appLn)
-	}()
-	go func() {
-		defer s.wg.Done()
-		_ = s.adminServer.Serve(s.adminLn)
-	}()
-
+	go serve("app", s.appServer, s.appLn)
+	go serve("admin", s.adminServer, s.adminLn)
 	return nil
+}
+
+// Wait blocks until the supervisor requests shutdown or a listener fails.
+func (s *Service) Wait(ctx context.Context) error {
+	select {
+	case err := <-s.serveErrors:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 // Shutdown gracefully stops both HTTP servers and unlinks only sockets whose
@@ -199,19 +209,18 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		return nil
 	}
 
-	var errs []error
-	if appSrv != nil {
-		if err := appSrv.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-			_ = appSrv.Close()
-		}
+	// Stop accepting on both sockets immediately, sharing one drain deadline.
+	var errs [2]error
+	var drain sync.WaitGroup
+	for i, srv := range []*http.Server{appSrv, adminSrv} {
+		drain.Go(func() {
+			if err := srv.Shutdown(ctx); err != nil {
+				errs[i] = err
+				_ = srv.Close()
+			}
+		})
 	}
-	if adminSrv != nil {
-		if err := adminSrv.Shutdown(ctx); err != nil {
-			errs = append(errs, err)
-			_ = adminSrv.Close()
-		}
-	}
+	drain.Wait()
 	s.wg.Wait()
 
 	for _, b := range bound {
@@ -220,7 +229,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	for _, l := range svcLocks {
 		l.Release()
 	}
-	return errors.Join(errs...)
+	return errors.Join(errs[:]...)
 }
 
 func validateSocketParent(sockPath string, allowGroup bool) (string, *syscall.Stat_t, error) {

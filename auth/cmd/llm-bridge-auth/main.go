@@ -69,6 +69,12 @@ func run(args []string) int {
 }
 
 func runServe(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runServeContext(ctx, args)
+}
+
+func runServeContext(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	configFile := fs.String("config", envOrDefault("CONFIG_FILE", "/app/config.json"), "path to config.json")
@@ -121,15 +127,11 @@ func runServe(args []string) int {
 
 	fmt.Fprintf(os.Stderr, "llm-bridge-auth listening (visibility=%s, upstreams=%d)\n", cfg.Visibility, len(cfg.Order))
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
-	signal.Stop(sigCh)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	serveErr := svc.Wait(ctx)
+	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := svc.Shutdown(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "shutdown error: %v\n", err)
+	if err := errors.Join(serveErr, svc.Shutdown(drain)); err != nil {
+		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 		return 1
 	}
 	return 0
