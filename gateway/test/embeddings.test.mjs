@@ -202,3 +202,56 @@ test('AI Platform embeddings use :predict, reject unsupported gemini-embedding-2
   const sharedUsage = f.usageStore.queryDetailed({ clientIds: ['shared'] });
   assert.equal(sharedUsage.rows.find(r => r.upstream === 'google-ai-studio-1').input_tokens, 4);
 });
+
+test('a batch spanning two Studio slots attributes tokens separately and counts one request', async t => {
+  const f = await startFixture(t, (_call, res, i) => {
+    res.writeHead(i === 4 ? 429 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify([
+      { totalTokens: 7 }, { embedding: { values: [0.5] } },
+      { totalTokens: 4 }, { error: { message: 'wait' } }, { embedding: { values: [0.2] } },
+    ][i - 1]));
+  });
+  const result = await f.post({ model: 'gemini-embedding-001', input: ['one', 'two'], dimensions: 1 });
+  assert.equal((await result.json()).usage.total_tokens, 11);
+  const rows = f.usageStore.queryDetailed().rows;
+  assert.deepEqual(rows.map(r => [r.upstream, r.input_tokens, r.requests]), [
+    ['google-ai-studio-1', 7, 0], ['google-ai-studio-2', 4, 1],
+  ]);
+  const { totals } = f.usageStore.summary('lab');
+  assert.deepEqual([totals.requests, totals.successes, totals.upstream_requests, totals.usage_reports, totals.total_tokens],
+    [1, 1, 1, 1, 11]);
+  assert.equal(f.logs[0].fallback_from, 'google-ai-studio-1');
+  assert.equal(f.logs[0].fallback_to, 'google-ai-studio-2');
+});
+
+test('only the final rejected embedding operation may send Retry-After', async t => {
+  const f = await startFixture(t, (call, res, i) => {
+    if (call.url.endsWith(':predict')) return res.writeHead(429, { 'retry-after': '9' }).end('{}');
+    if (i === 5) return res.writeHead(429, { 'retry-after': '17' }).end('{}');
+    res.end(call.url.endsWith(':countTokens') ? '{"totalTokens":3}' : '{"embedding":{"values":[0.5]}}');
+  });
+  for (const [status, retry] of [[200, null], [429, '17']]) {
+    const result = await f.post({ model: 'gemini-embedding-001', input: 'one', dimensions: 1 }, ENV.CLIENT_KEY_SHARED);
+    await result.text();
+    assert.equal(result.status, status);
+    assert.equal(result.headers.get('retry-after'), retry);
+    assert.equal(f.logs.at(-1).fallback_from, 'google-ai-platform');
+    assert.equal(f.logs.at(-1).fallback_to, 'google-ai-studio-1');
+  }
+});
+
+test('partial batch failure keeps earlier usage without assigning it to the failing slot', async t => {
+  const f = await startFixture(t, (_call, res, i) => {
+    if (i === 1) return res.end('{"totalTokens":7}');
+    if (i === 2) return res.end('{"embedding":{"values":[0.5]}}');
+    res.writeHead(429).end('{}');
+  });
+  const result = await f.post({ model: 'gemini-embedding-001', input: ['one', 'two'], dimensions: 1 });
+  assert.equal(result.status, 429);
+  await result.text();
+  const rows = f.usageStore.queryDetailed().rows;
+  assert.deepEqual(rows.map(r => [r.upstream, r.input_tokens, r.requests, r.failures]), [
+    ['google-ai-studio-1', 7, 0, 0], ['google-ai-studio-2', 0, 1, 1],
+  ]);
+  assert.equal(f.usageStore.summary('lab').totals.requests_without_usage, 1);
+});

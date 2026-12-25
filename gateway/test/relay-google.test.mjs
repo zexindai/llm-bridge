@@ -129,16 +129,17 @@ async function startUDSAuth(t, handler) {
 
 async function startGateway(t, socketPath, { diagnostics = false, usageStore, routes = ROUTES } = {}) {
   const logs = [];
+  const recorded = Promise.withResolvers();
   const config = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes, codexModels: CODEX_MODELS });
   const gw = createBridgeServer(config, {
-    log: e => logs.push(e),
+    log: e => { logs.push(e); if (e.route) recorded.resolve(e); },
     reasoningDiagnosticsEnabled: () => diagnostics,
     usageStore,
   });
   gw.listen(0, '127.0.0.1');
   await once(gw, 'listening');
   t.after(() => new Promise(resolve => { gw.close(resolve); gw.closeAllConnections(); }));
-  return { port: gw.address().port, logs, config };
+  return { port: gw.address().port, logs, config, recorded: recorded.promise };
 }
 
 test('MaaS Chat keeps raw gzip bytes with strict validation; Gemini Chat routes native and falls back on 401', async t => {
@@ -577,4 +578,48 @@ test('a model outside the key routes returns model_not_found listing available m
     assert.deepEqual((await res.json()).error, expected(body.model), path);
   }
   assert.equal(authMock.calls.length, 0);
+});
+
+test('client disconnect after SSE headers cancels auth and records one interruption', { timeout: 5000 }, async t => {
+  const closed = Promise.withResolvers();
+  const auth = await startUDSAuth(t, (_call, _req, res) => {
+    res.once('close', () => closed.resolve(res.writableEnded));
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"candidates":[{"content":{"parts":[{"text":"start"}]}}]}\n\n');
+  });
+  const usageStore = new UsageStore(':memory:');
+  t.after(() => usageStore.close());
+  const gw = await startGateway(t, auth.socketPath, { usageStore });
+  const result = await fetch(`http://127.0.0.1:${gw.port}/v1/responses`, {
+    method: 'POST', headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SHARED}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: ARGON, input: 'test', stream: true }),
+  });
+  assert.equal(result.status, 200);
+  await result.body.cancel();
+  assert.equal(await closed.promise, false);
+  assert.deepEqual(gw.logs.map(l => l.fault), ['client_disconnected']);
+  const { totals } = usageStore.summary('shared');
+  assert.deepEqual([totals.requests, totals.interrupted, totals.failures], [1, 1, 1]);
+});
+
+test('a truncated raw MaaS stream fails the client read and is never counted as a success', { timeout: 5000 }, async t => {
+  const sent = Promise.withResolvers();
+  const auth = await startUDSAuth(t, async (_call, _req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"choices":[]}\n\n');
+    await sent.promise;
+    res.destroy();
+  });
+  const usageStore = new UsageStore(':memory:');
+  t.after(() => usageStore.close());
+  const gw = await startGateway(t, auth.socketPath, { usageStore });
+  const result = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+    method: 'POST', headers: { authorization: `Bearer ${ENV.CLIENT_KEY_SELFUSE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: DEEPSEEK, messages: [{ role: 'user', content: 'test' }], stream: true }),
+  });
+  sent.resolve();
+  await assert.rejects(result.text());
+  assert.equal((await gw.recorded).fault, 'upstream_stream_error');
+  const { totals } = usageStore.summary('selfuse');
+  assert.deepEqual([totals.requests, totals.interrupted, totals.failures], [1, 1, 1]);
 });

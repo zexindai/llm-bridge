@@ -69,7 +69,8 @@ async function startFixture(t, handler) {
 
   const usageStore = new UsageStore(':memory:');
   const cfg = loadConfig({ ...ENV, AUTH_SOCKET: socketPath }, { upstreams: UPSTREAMS, routes: ROUTES, codexModels: { models: [] } });
-  const gw = createBridgeServer(cfg, { log: () => {}, usageStore });
+  const logs = [];
+  const gw = createBridgeServer(cfg, { log: entry => logs.push(entry), usageStore });
   gw.listen(0, '127.0.0.1');
   await once(gw, 'listening');
 
@@ -79,7 +80,7 @@ async function startFixture(t, handler) {
     await new Promise(r => { auth.close(r); auth.closeAllConnections(); });
     rmSync(dir, { recursive: true, force: true });
   });
-  return { port: gw.address().port, calls, usageStore };
+  return { port: gw.address().port, calls, logs, usageStore };
 }
 
 test('responsesToGemini maps instructions, Scheme C developer messages, images, multimodal tool outputs, phase, updates, and text format', () => {
@@ -434,6 +435,8 @@ test('HTTP/UDS: max_tool_calls, unknown_parameter, bidirectional fallback signat
   });
   assert.equal(rP2S.status, 200);
   const p2sOut = await rP2S.json();
+  assert.equal(f.logs.at(-1).fallback_from, 'google-ai-platform');
+  assert.equal(f.logs.at(-1).fallback_to, 'google-ai-studio-1');
   const studioCall = f.calls.at(-1);
   assert.equal(studioCall.url, '/v1/egress/google-ai-studio-1/models/gemini-4-hydrogen:generateContent');
   assert.equal(studioCall.jsonBody.contents[1].parts[0].thoughtSignature, SKIP_THOUGHT_SIGNATURE);
@@ -456,6 +459,8 @@ test('HTTP/UDS: max_tool_calls, unknown_parameter, bidirectional fallback signat
   });
   assert.equal(rS2P.status, 200);
   const s2pOut = await rS2P.json();
+  assert.equal(f.logs.at(-1).fallback_from, 'google-ai-studio-1');
+  assert.equal(f.logs.at(-1).fallback_to, 'google-ai-platform');
   const platformCall = f.calls.at(-1);
   assert.equal(platformCall.url, '/v1/egress/google-ai-platform/models/gemini-4-helium:generateContent');
   assert.equal(platformCall.jsonBody.contents[1].parts[0].thoughtSignature, SKIP_THOUGHT_SIGNATURE);
@@ -532,4 +537,34 @@ test('standard local shell and apply_patch map to Gemini, roundtrip B2 signature
   assert.deepEqual(patchReplay.contents[2].parts[0].functionResponse, {
     id: 'ap2', name: 'apply_patch', response: { status: 'completed', output: 'done' },
   });
+});
+
+test('Responses accounts for failed and incomplete terminal states even when HTTP succeeds', async t => {
+  const f = await startFixture(t, (call, res, i) => {
+    const finishReason = ['MALFORMED_FUNCTION_CALL', 'MAX_TOKENS', 'SAFETY'][Math.floor((i - 1) / 2)];
+    const data = JSON.stringify({
+      candidates: [{ content: { role: 'model', parts: [{ text: 'partial' }] }, finishReason }],
+      usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 3 },
+    });
+    const stream = call.url.includes(':streamGenerateContent');
+    res.writeHead(200, { 'content-type': stream ? 'text/event-stream' : 'application/json' });
+    res.end(stream ? `data: ${data}\n\n` : data);
+  });
+  for (const status of ['failed', 'incomplete', 'incomplete']) {
+    for (const stream of [false, true]) {
+      const result = await fetch(`http://127.0.0.1:${f.port}/v1/responses`, {
+        method: 'POST', headers: { authorization: `Bearer ${KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: HYDROGEN, input: 'hello', stream }),
+      });
+      assert.equal(result.status, 200);
+      if (stream) assert.ok((await result.text()).includes(`event: response.${status}\n`));
+      else assert.equal((await result.json()).status, status);
+    }
+  }
+  const { totals } = f.usageStore.summary('tester');
+  assert.equal(totals.total_tokens, 18);
+  assert.equal(totals.failures, 4);
+  assert.equal(totals.successes, 2); // max_output_tokens is a requested limit
+  assert.deepEqual(f.logs.map(l => l.fault), ['response_failed', 'response_failed', undefined, undefined,
+    'response_content_filter', 'response_content_filter']);
 });

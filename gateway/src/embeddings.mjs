@@ -1,3 +1,5 @@
+import { checkUpstreamHeaders } from './shared/upstream.mjs';
+import { retryAfter } from './shared/upstream-error.mjs';
 import { parseJSON, readBody } from './shared/body.mjs';
 import { ResponsesError } from './standard/errors.mjs';
 import { json, object, redact } from './utils.mjs';
@@ -45,23 +47,9 @@ export function toEmbeddingRequest(body, setModel = () => {}) {
   return { model, inputs, dimensions: body.dimensions, encoding };
 }
 
-export async function relayEmbeddings(req, res, config, { client, policy, authTransport, requestId, setModel, setUpstream, setUsage, setFault, mark, onFallback }) {
-  let pending;
-  let stopped = false;
-  const ac = new AbortController();
-
-  const cancel = () => {
-    if (stopped || res.writableFinished) return;
-    stopped = true;
-    setFault('client_disconnected');
-    ac.abort();
-    pending?.stop();
-  };
-  req.once('aborted', cancel);
-  req.once('error', cancel);
-  res.once('close', cancel);
-  res.once('error', cancel);
-
+export async function relayEmbeddings(req, res, config, context) {
+  const { client, policy, signal, postJSON, setModel, setUsage, setFault, mark, onFallback } = context;
+  let slotTokens = 0;
   let inputTokens = 0;
   try {
     const type = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
@@ -72,7 +60,7 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
       throw new ResponsesError('The embedding endpoint requires an uncompressed JSON request.', null, 'unsupported_encoding', 415);
     }
     const { model, inputs, dimensions, encoding } = toEmbeddingRequest(parseJSON(await readBody(req)), setModel);
-    if (stopped) return;
+    if (signal.aborted) return;
 
     const routeMatch = policy.resolve(client.clientId, model);
     if (!routeMatch) throw policy.deniedModelError(client.clientId, model);
@@ -83,43 +71,31 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
     let currentSlot = routeMatch.upstreamSlot;
     let currentProtocol = routeMatch.upstream.protocol;
     let fallback = routeMatch.fallback;
-    setUpstream?.(currentSlot);
+    const switchSlot = (status, action) => {
+      onFallback({ from: currentSlot, to: fallback.slot, status, action });
+      currentSlot = fallback.slot;
+      currentProtocol = fallback.protocol;
+      fallback = null;
+      slotTokens = 0;
+    };
 
     const bare = model.slice('google/'.length);
 
     const post = async (action, payload) => {
-      if (stopped) throw new Error('Client disconnected');
+      if (signal.aborted) throw new Error('Client disconnected');
       const upstreamPath = currentProtocol === 'ai-studio'
         ? `/models/${bare}:${action}`
         : `/embeddings/models/${bare}:${action}`;
-      const bytes = Buffer.from(JSON.stringify(payload));
-      const reqHeaders = { accept: 'application/json', ...(requestId ? { 'x-request-id': requestId } : {}) };
-      pending = authTransport.postJSON(currentSlot, upstreamPath, bytes, { headers: reqHeaders, signal: ac.signal, mark });
-      const response = await pending.promise;
-      if (stopped) { response.destroy(); throw new Error('Client disconnected'); }
-
+      const response = await postJSON(currentSlot, upstreamPath, payload);
+      signal.throwIfAborted();
       const status = response.statusCode;
-      const connection = (response.headers.connection ?? '').toLowerCase().split(',').map(value => value.trim());
-      if (status < 200 || (status >= 300 && status < 400) || status > 599
-          || connection.some(value => ['content-type', 'content-encoding'].includes(value))
-          || (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
-        response.destroy();
-        throw new ResponsesError('Unsupported upstream response.', null, 'upstream_protocol_error', 502);
-      }
+      const connection = checkUpstreamHeaders(response);
       const responseBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
-      pending = undefined;
-
-      // Replay rejected operation on fallback ai-studio slot when compatible.
-      if (!stopped && fallback && supportsModel(fallback.protocol, model) && [401, 403, 429].includes(status)) {
-        const nextSlot = fallback.slot;
-        const nextProtocol = fallback.protocol;
-        if (currentProtocol === nextProtocol) {
-          fallback = null;
-          currentSlot = nextSlot;
-          setUpstream?.(nextSlot);
-          onFallback?.(status, action, nextSlot);
-          return post(action, payload);
-        }
+      signal.throwIfAborted();
+      if (fallback && currentProtocol === fallback.protocol && supportsModel(fallback.protocol, model)
+          && [401, 403, 429].includes(status)) {
+        switchSlot(status, action);
+        return post(action, payload);
       }
 
       if (status >= 400) {
@@ -129,10 +105,9 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
           const msg = parsedErr?.error?.message ?? parsedErr?.message;
           if (typeof msg === 'string') message = redact(msg, ...(config.bridgeApiKeys ?? [])).slice(0, 2048);
         } catch { /* Do not forward arbitrary upstream error bodies. */ }
-        if (response.headers['retry-after'] && !connection.includes('retry-after')) {
-          res.setHeader('retry-after', response.headers['retry-after']);
-        }
-        throw new ResponsesError(message, null, 'upstream_error', status);
+        const err = new ResponsesError(message, null, 'upstream_error', status);
+        err.retryAfter = retryAfter(response, connection);
+        throw err;
       }
 
       return parseJSON(responseBytes, true);
@@ -176,13 +151,9 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
         try {
           result = await postPlatformPredict(text);
         } catch (err) {
-          if (!stopped && err instanceof ResponsesError && err.code === 'upstream_error'
+          if (!signal.aborted && err instanceof ResponsesError && err.code === 'upstream_error'
               && [401, 403, 429].includes(err.status) && fallback && supportsModel(fallback.protocol, model)) {
-            currentSlot = fallback.slot;
-            currentProtocol = fallback.protocol;
-            fallback = null;
-            setUpstream?.(currentSlot);
-            onFallback?.(err.status, 'embedContent', currentSlot);
+            switchSlot(err.status, 'embedContent');
             result = await postStudioPair(text);
           } else {
             throw err;
@@ -195,7 +166,8 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
         throw new ResponsesError('Upstream omitted embedding token usage.', null, 'upstream_protocol_error', 502);
       }
       inputTokens += tokens;
-      setUsage({ prompt_tokens: inputTokens, completion_tokens: 0, total_tokens: inputTokens });
+      slotTokens += tokens;
+      setUsage({ prompt_tokens: slotTokens, completion_tokens: 0, total_tokens: slotTokens });
       if (!Array.isArray(values) || values.length !== (dimensions ?? embeddingModels[model])
           || values.some(value => typeof value !== 'number' || !Number.isFinite(value) || !Number.isFinite(Math.fround(value)))) {
         throw new ResponsesError('Upstream returned an invalid embedding.', null, 'upstream_protocol_error', 502);
@@ -209,22 +181,18 @@ export async function relayEmbeddings(req, res, config, { client, policy, authTr
       data.push({ object: 'embedding', index: data.length, embedding });
     }
 
-    if (stopped) return;
-    stopped = true;
+    if (signal.aborted) return;
     json(res, 200, { object: 'list', model, data, usage: { prompt_tokens: inputTokens, total_tokens: inputTokens } });
   } catch (err) {
-    if (stopped) return;
-    stopped = true;
+    if (signal.aborted) return;
     const known = err instanceof ResponsesError;
     const status = known ? err.status : 502;
     const code = known ? err.code : 'upstream_network_error';
     setFault(code);
+    if (known && err.retryAfter) res.setHeader('retry-after', err.retryAfter);
     req.resume();
     if (res.headersSent) res.destroy();
     else json(res, status, { error: { message: known ? err.message : 'Unable to reach upstream.',
       type: status >= 500 ? 'api_connection_error' : 'invalid_request_error', code, param: known ? err.param : null } });
-  } finally {
-    pending = undefined;
-    ac.abort();
   }
 }

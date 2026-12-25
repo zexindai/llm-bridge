@@ -203,7 +203,7 @@ export class UsageStore {
     return { started_at: this.hourlyStartedAt, complete };
   }
 
-  record({ clientId, upstream = 'none', route, model = 'unknown', success, interrupted, upstreamCalled, usage, at = new Date() }) {
+  record({ clientId, upstream = 'none', route, model = 'unknown', success, interrupted, upstreamCalled, usage, usageBySlot, at = new Date() }) {
     const { day, hourUtc, localHour } = this.hourBucket(at);
     const values = {
       requests: 1,
@@ -211,14 +211,21 @@ export class UsageStore {
       failures: Number(!success),
       interrupted: Number(Boolean(interrupted)),
       upstream_requests: Number(Boolean(upstreamCalled)),
-      usage_reports: Number(Boolean(usage)),
-      ...usage,
+      usage_reports: Number(usageBySlot ? usageBySlot.has(upstream) : Boolean(usage)),
+      ...(usageBySlot ? usageBySlot.get(upstream) : usage),
     };
     const timestamp = at.toISOString();
     const amounts = USAGE_COUNTERS.map(name => count(values[name]));
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      // Count the client request once, on its final slot. Earlier successful items
+      // in a batch contribute only their tokens, atomically in the same transaction.
       this.insertBucket.run(clientId, hourUtc, localHour, day, upstream, route, model, ...amounts, timestamp, timestamp);
+      for (const [slot, tokens] of usageBySlot ?? []) {
+        if (slot === upstream) continue;
+        this.insertBucket.run(clientId, hourUtc, localHour, day, slot, route, model,
+          ...USAGE_COUNTERS.map(name => count(tokens[name])), timestamp, timestamp);
+      }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');

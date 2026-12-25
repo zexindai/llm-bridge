@@ -1,5 +1,3 @@
-import { Transform } from 'node:stream';
-
 const LIMIT = 1024 * 1024;
 const levels = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto', 'default']);
 const own = (value, key) => value !== null && typeof value === 'object' && Object.hasOwn(value, key);
@@ -60,36 +58,11 @@ export function reasoningFields(body) {
   return result;
 }
 
-// Bounded in-memory copy only during an explicitly enabled diagnostic window.
-// Bytes continue downstream immediately and are never reserialized.
-export function reasoningObserver(report, contentEncoding, { includeRequestShape = false } = {}) {
-  let chunks = [];
-  let size = 0;
-  let inspection = contentEncoding && contentEncoding !== 'identity' ? 'skipped_encoded' : 'ok';
-  return new Transform({
-    transform(chunk, _encoding, callback) {
-      if (inspection === 'ok') {
-        size += chunk.length;
-        if (size <= LIMIT) chunks.push(Buffer.from(chunk));
-        else { inspection = 'skipped_too_large'; chunks = []; }
-      }
-      callback(null, chunk);
-    },
-    flush(callback) {
-      let fields = {};
-      let shape;
-      if (inspection === 'ok') {
-        try {
-          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          fields = reasoningFields(body);
-          if (includeRequestShape) shape = requestShape(body);
-        }
-        catch { inspection = 'invalid_json'; }
-      }
-      chunks = [];
-      report({ inspection, fields, ...(shape ? { request_shape: shape } : {}), ...(inspection === 'ok' ? { present: Object.keys(fields).length > 0 } : {}) });
-      callback();
-    },
-    destroy(error, callback) { chunks = []; callback(error); },
-  });
+// The request has already been validated. Avoid buffering and parsing a second copy.
+export function logReasoning(log, body, rawSize = 0, encoding) {
+  if (!log) return;
+  const inspection = encoding && encoding !== 'identity' ? 'skipped_encoded' : rawSize > LIMIT ? 'skipped_too_large' : 'ok';
+  if (inspection !== 'ok') return log('reasoning_diagnostic', { inspection, fields: {} });
+  const fields = reasoningFields(body);
+  log('reasoning_diagnostic', { inspection, fields, request_shape: requestShape(body), present: Object.keys(fields).length > 0 });
 }

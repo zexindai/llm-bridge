@@ -21,3 +21,13 @@ export function checkUpstreamHeaders(response) {
   }
   return connectionNames;
 }
+
+export function inspectResponse(response, { mark, diagnosticLog }) {
+  const names = checkUpstreamHeaders(response);
+  diagnosticLog?.('upstream_headers', {
+    status: response.statusCode,
+    elapsed_ms: mark('upstream_headers'),
+    response_kind: response.headers['content-type']?.includes('text/event-stream') ? 'sse' : 'json',
+  });
+  return names;
+}

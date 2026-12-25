@@ -7,7 +7,8 @@ import { error } from './standard/errors.mjs';
 import { relayChat, requestHeaders } from './chat-relay.mjs';
 import { activeLayers, compatRoutes, layerActive, responsesHooks } from './compat/index.mjs';
 import { relayResponses } from './responses-relay.mjs';
-import { normalizeUsage, usagePeriod } from './usage.mjs';
+import { createRequestContext } from './shared/request-context.mjs';
+import { usagePeriod } from './usage.mjs';
 import { json, redact } from './utils.mjs';
 
 const routes = new Map([
@@ -46,79 +47,9 @@ export function createBridgeServer(config, {
     const requestId = randomUUID();
     const path = req.url.split('?')[0];
     const route = routes.has(path) ? path : 'unmatched';
-    let fault;
-    let faultParam;
-    let model;
-    let searchModel;
-    let compatLayers;
-    let fallback;
-    let client;
-    let actualUpstream = null;
-    let upstreamRequestId = null;
-    let tokenUsage = null;
-    const setUsage = value => { tokenUsage = normalizeUsage(value) ?? tokenUsage; };
-    const setModel = name => {
-      if (typeof name === 'string' && client && policy.resolve(client.clientId, name)) {
-        model = name;
-      }
-    };
-    const setUpstream = slot => {
-      if (typeof slot === 'string' && config.upstreams.has(slot)) actualUpstream = slot;
-    };
-
-    let logged = false;
-    let diagnosticLog;
-    const timings = {};
-    const mark = stage => {
-      if (timings[stage] !== undefined) return timings[stage];
-      const elapsed_ms = Math.round((performance.now() - start) * 1000) / 1000;
-      timings[stage] = elapsed_ms;
-      diagnosticLog?.('stage_timing', { stage, elapsed_ms });
-      return elapsed_ms;
-    };
-    req.once('end', () => mark('request_body'));
-    res.setHeader('x-request-id', requestId);
-
-    const record = () => {
-      if (logged) return;
-      logged = true;
-      const upstreamCalled = timings.upstream_request !== undefined;
-      log({
-        request_id: requestId,
-        route,
-        ...(model ? { model } : {}),
-        status: res.headersSent ? res.statusCode : 499,
-        ...(client ? { client_id: client.clientId, key_label: client.label } : {}),
-        ...(upstreamCalled && actualUpstream ? { upstream: actualUpstream } : {}),
-        ...(upstreamRequestId ? { upstream_request_id: upstreamRequestId } : {}),
-        ...(fallback ? { fallback_from: fallback.from, fallback_to: fallback.to, fallback_status: fallback.status, fallback_action: fallback.action } : {}),
-        ...(searchModel ? { search_model: searchModel } : {}),
-        ...(compatLayers?.length ? { compat: compatLayers } : {}),
-        duration_ms: Math.round(performance.now() - start),
-        timings_ms: { ...timings },
-        ...(fault ? { fault } : {}),
-        ...(faultParam ? { fault_param: faultParam } : {}),
-        ...(!res.writableFinished ? { interrupted: true } : {}),
-      });
-      if (client && meteredRoutes.has(path) && usageStore) {
-        try {
-          usageStore.record({
-            clientId: client.clientId,
-            upstream: upstreamCalled ? (actualUpstream ?? 'none') : 'none',
-            route: path,
-            model: searchModel ?? model ?? 'unknown',
-            success: res.statusCode >= 200 && res.statusCode < 300 && res.writableFinished && !fault,
-            interrupted: !res.writableFinished,
-            upstreamCalled,
-            usage: tokenUsage,
-          });
-        } catch {
-          log({ event: 'usage_write_failed', request_id: requestId, client_id: client.clientId });
-        }
-      }
-    };
-    res.once('finish', record);
-    res.once('close', () => queueMicrotask(record));
+    const context = createRequestContext(req, res, {
+      start, requestId, route, metered: meteredRoutes.has(path), usageStore, config, policy, authTransport, log,
+    });
 
     const reject = (status, code, param = null) => { req.resume(); error(res, status, code, param); };
     if (!routes.has(path)) return reject(404, 'not_found');
@@ -143,8 +74,9 @@ export function createBridgeServer(config, {
     const providedAuth = digest(req.headers.authorization ?? '');
     // Compare every digest, including after a match, so key position does not affect the scan.
     for (const candidate of expectedAuth) {
-      if (timingSafeEqual(candidate.hash, providedAuth)) client = candidate;
+      if (timingSafeEqual(candidate.hash, providedAuth)) context.client = candidate;
     }
+    const { client } = context;
     if (!client) {
       res.setHeader('www-authenticate', 'Bearer realm="llm-bridge"');
       return reject(401, 'invalid_api_key');
@@ -172,7 +104,7 @@ export function createBridgeServer(config, {
 
     const compatRoute = compatRoutes.get(path);
     if (compatRoute && !layerActive(client, req, compatRoute.layer)) return reject(404, 'not_found');
-    if (path === '/v1/responses' || compatRoute) compatLayers = activeLayers(client, req);
+    if (path === '/v1/responses' || compatRoute) context.setCompatLayers(activeLayers(client, req));
     if (compatRoute?.method === 'GET') {
       return compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId });
     }
@@ -181,12 +113,12 @@ export function createBridgeServer(config, {
     if (nominated.some(name => requestHeaders.includes(name))) return reject(400, 'invalid_connection_headers');
 
     const diagnostic = reasoningDiagnosticsEnabled();
-    diagnosticLog = diagnostic ? (event, details) => {
+    context.diagnosticLog = diagnostic ? (event, details) => {
       const serialized = redact(JSON.stringify({ event, request_id: requestId, ...details }), ...(config.bridgeApiKeys ?? []));
       log(JSON.parse(serialized));
     } : undefined;
     if (diagnostic) {
-      diagnosticLog('incoming_request', {
+      context.diagnosticLog('incoming_request', {
         method: req.method,
         path: route,
         header_names: Object.keys(req.headers).slice(0, 64),
@@ -194,75 +126,16 @@ export function createBridgeServer(config, {
       });
     }
 
-    const onFallback = (fromSlot) => (status, action, toSlot) => {
-      actualUpstream = toSlot;
-      fallback = { from: fromSlot, to: toSlot, status, action };
-    };
-
     if (path === '/v1/embedding' || path === '/v1/embeddings') {
-      void relayEmbeddings(req, res, config, {
-        client,
-        policy,
-        authTransport,
-        requestId,
-        setModel,
-        setUpstream,
-        setUsage,
-        onFallback: (status, action, toSlot) => {
-          const fromSlot = fallback?.to ?? actualUpstream;
-          onFallback(fromSlot)(status, action, toSlot);
-        },
-        setFault: code => { fault ??= code; },
-        mark,
-      });
-      return;
+      return relayEmbeddings(req, res, config, context);
     }
-
-    if (path === '/v1/responses' || compatRoute) {
-      const responsesOptions = {
-        client,
-        policy,
-        authTransport,
-        requestId,
-        setUpstream,
-        setUpstreamRequestId: id => { upstreamRequestId = id; },
-        onFallback: (status, action, toSlot) => {
-          const fromSlot = fallback?.to ?? actualUpstream;
-          onFallback(fromSlot)(status, action, toSlot);
-        },
-        setFault: (code, param) => {
-          fault ??= code;
-          if (typeof param === 'string' && param.length <= 160 && /^[a-z_][a-z0-9_]*(\[\d+\]|\.[a-z_][a-z0-9_]*)*$/i.test(param)) {
-            faultParam = param;
-          }
-        },
-        diagnosticLog,
-        mark,
-        setModel,
-        setUsage,
-        setSearchModel: name => { searchModel = name; },
-      };
-      if (compatRoute) {
-        void compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId, relayResponses, responsesOptions });
-      } else {
-        void relayResponses(req, res, config, { ...responsesOptions, hooks: responsesHooks(client, req) });
-      }
-      return;
+    if (compatRoute) {
+      return compatRoute.handle({ req, res, config, policy, client, authTransport, log, requestId, relayResponses, responsesOptions: context });
     }
-
-    await relayChat(req, res, config, {
-      client, policy, authTransport, requestId, onFallback, mark, diagnosticLog,
-      setModel, setUpstream, setUpstreamRequestId: id => { upstreamRequestId = id; }, setUsage, metered: Boolean(usageStore),
-      setFault: (code, param) => {
-        if (param === undefined) fault ??= code;
-        else {
-          fault = code;
-          if (typeof param === 'string' && param.length <= 160 && /^[a-z_][a-z0-9_]*(\[\d+\]|\.[a-z_][a-z0-9_]*)*$/i.test(param)) {
-            faultParam = param;
-          }
-        }
-      },
-    });
+    if (path === '/v1/responses') {
+      return relayResponses(req, res, config, { ...context, hooks: responsesHooks(client, req) });
+    }
+    return relayChat(req, res, config, context);
   });
 
   // Idle limit, not a total generation deadline. Incoming upload has a separate 5-minute limit.

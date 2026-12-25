@@ -1,60 +1,67 @@
-import { createMaasChatTransport } from './openai-chat/transport.mjs';
-import { checkUpstreamHeaders, jsonEgressHeaders } from './shared/upstream.mjs';
+import { inspectResponse } from './shared/upstream.mjs';
+import { sendUpstreamError } from './shared/upstream-error.mjs';
 import { readBody, parseJSON } from './shared/body.mjs';
-import { chatEvents, writeEvents } from './shared/sse.mjs';
+import { startSSE, chatEvents, writeEvents } from './shared/sse.mjs';
 import { embeddingModels } from './embeddings.mjs';
-import { reasoningFields, requestShape } from './reasoning-diagnostics.mjs';
-import { ResponsesError, errorBody, normalizeUpstreamError } from './standard/errors.mjs';
+import { logReasoning } from './reasoning-diagnostics.mjs';
+import { ResponsesError, errorBody } from './standard/errors.mjs';
 import { validateResponses } from './standard/responses-schema.mjs';
 import { ResponsesStream, fromChatResponse } from './openai-chat/to-responses.mjs';
 import { toChatRequest } from './openai-chat/from-responses.mjs';
 import { forwardResponses, toChatGPTBody } from './chatgpt/passthrough.mjs';
 import { responsesToGemini } from './gemini/from-responses.mjs';
 import { GeminiResponsesStream, fromGeminiResponse } from './gemini/to-responses.mjs';
-import { createGeminiTransport, isGeminiNativeRoute } from './gemini/transport.mjs';
+import { sendGemini, isGeminiNativeRoute } from './gemini/transport.mjs';
 import { geminiUsage } from './gemini/usage.mjs';
-import { json, object, redact } from './utils.mjs';
+import { json, object } from './utils.mjs';
 
-export async function relayResponses(req, res, config, {
-  client,
-  policy,
-  authTransport,
-  requestId,
-  onFallback,
-  setFault,
-  setUpstream,
-  setUpstreamRequestId,
-  diagnosticLog,
-  mark = () => {},
-  setModel = () => {},
-  setUsage = () => {},
-  // Per-request compat hooks (compat/index.mjs): request, route, events, result.
-  hooks = null,
-}) {
-  let rejectPending;
-  let stream;
+// A requested output cap is normal completion for accounting purposes.
+function recordTerminalStatus(result, setFault) {
+  if (result.status === 'failed') setFault('response_failed');
+  if (result.status === 'incomplete' && result.incomplete_details?.reason !== 'max_output_tokens') {
+    setFault(result.incomplete_details?.reason === 'content_filter' ? 'response_content_filter' : 'response_incomplete');
+  }
+}
+
+export async function relayResponses(req, res, config, context) {
+  const { client, policy, signal, stop, postJSON, setFault, diagnosticLog, mark, setModel, setUsage, hooks } = context;
   const transformEvents = hooks?.events;
-  let activeTransport = null;
-  let stopped = false;
+  const keys = config.bridgeApiKeys ?? [];
+  let stream;
 
-  const stop = () => {
-    activeTransport?.stop();
-    rejectPending?.(new Error('Request stopped'));
-  };
-  const cancel = () => {
-    if (stopped || res.writableFinished) return;
-    stopped = true;
-    setFault('client_disconnected');
-    stop();
-  };
-  req.once('aborted', cancel);
-  req.once('error', cancel);
-  res.once('close', cancel);
-  res.once('error', cancel);
+  async function sendTranslated(response, streamAdapter, translate, usageOf) {
+    if (streamAdapter) {
+      stream = streamAdapter;
+      startSSE(response, res);
+      await writeEvents(res, stream, transformEvents);
+      for await (const data of chatEvents(response, () => mark('upstream_first_chunk'))) {
+        if (signal.aborted) return;
+        if (data === '[DONE]') break;
+        if (!data) continue;
+        const parsed = parseJSON(data, true);
+        setUsage(usageOf(parsed));
+        stream.push(parsed);
+        if (stream.hasText || stream.message) mark('first_text');
+        await writeEvents(res, stream, transformEvents);
+      }
+      if (signal.aborted) return;
+      stream.finish();
+      recordTerminalStatus(stream.response, setFault);
+      await writeEvents(res, stream, transformEvents);
+      res.end();
+      return;
+    }
+    const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
+    setUsage(usageOf(payload));
+    const result = translate(payload);
+    recordTerminalStatus(result, setFault);
+    if (signal.aborted) return;
+    if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
+    json(res, 200, hooks ? hooks.result(result) : result);
+  }
 
   const fail = async err => {
-    if (stopped) return;
-    stopped = true;
+    if (signal.aborted) return;
     const known = err instanceof ResponsesError;
     const status = known ? err.status : 502;
     const code = known ? err.code : stream ? 'upstream_stream_error' : 'upstream_network_error';
@@ -85,7 +92,7 @@ export async function relayResponses(req, res, config, {
     }
 
     const originalBody = parseJSON(await readBody(req));
-    if (stopped) return;
+    if (signal.aborted) return;
     const requested = hooks ? hooks.request(originalBody) : originalBody;
     if (!object(requested)) throw new ResponsesError('Expected a JSON object.', null);
     if (typeof requested.model !== 'string' || !requested.model.length) throw new ResponsesError('model is required.', 'model');
@@ -97,7 +104,6 @@ export async function relayResponses(req, res, config, {
       throw new ResponsesError('Use /v1/embeddings for embedding models.', 'model', 'model_not_allowed', 403);
     }
     const body = hooks ? hooks.route(requested, routeMatch) : requested;
-    const finalize = result => hooks ? hooks.result(result) : result;
 
     // Branch A: OpenAI SIWC Responses native passthrough via auth's app.sock.
     if (routeMatch.upstream.protocol === 'siwc-responses') {
@@ -106,36 +112,12 @@ export async function relayResponses(req, res, config, {
       }
       const clientStream = body.stream === true;
       const outboundBody = toChatGPTBody(body, routeMatch.upstreamModel);
-      const payloadBytes = Buffer.from(JSON.stringify(outboundBody));
-
-      setUpstream?.(routeMatch.upstreamSlot);
-      const response = await new Promise((resolve, reject) => {
-        rejectPending = reject;
-        activeTransport = authTransport.openEgress(routeMatch.upstreamSlot, '/v1/responses', {
-          headers: jsonEgressHeaders(payloadBytes, { stream: clientStream, requestId }),
-          write: target => target.end(payloadBytes),
-          mark,
-          onError: err => {
-            if (rejectPending) rejectPending(err);
-            else void fail(err);
-          },
-          onResponse: value => {
-            value.once('error', () => {
-              if (!stopped) void fail(new ResponsesError('Upstream response was interrupted.', null, 'upstream_stream_error', 502));
-            });
-            resolve(value);
-          },
-        });
-      });
-      rejectPending = undefined;
-      if (stopped) { response.destroy(); return; }
+      const response = await postJSON(routeMatch.upstreamSlot, '/v1/responses', outboundBody, clientStream);
+      if (signal.aborted) return;
 
       await forwardResponses(response, res, {
-        connectionNames: checkUpstreamHeaders(response), clientStream, bridgeApiKeys: config.bridgeApiKeys ?? [],
-        setUpstreamRequestId, diagnosticLog, mark, setFault, setUsage, isStopped: () => stopped,
-        stop: () => { stopped = true; stop(); },
+        ...context, connectionNames: inspectResponse(response, context), clientStream, bridgeApiKeys: keys,
       });
-      if (!stopped) { stopped = true; stop(); }
       return;
     }
 
@@ -150,68 +132,13 @@ export async function relayResponses(req, res, config, {
       });
       const initialBuilt = buildBody(routeMatch.upstream.protocol);
 
-      if (diagnosticLog) {
-        const fields = reasoningFields(initialBuilt.request);
-        diagnosticLog('reasoning_diagnostic', {
-          inspection: 'ok',
-          fields,
-          request_shape: requestShape(initialBuilt.request),
-          present: Object.keys(fields).length > 0,
-        });
-      }
-
-      const transport = createGeminiTransport(authTransport, {
-        routeMatch,
-        requestId,
-        mark,
-        onFallback: (status, action, fallbackSlot) => {
-          setUpstream?.(fallbackSlot);
-          onFallback?.(status, action, fallbackSlot);
-        },
-        onError: err => {
-          if (rejectPending) rejectPending(err);
-          else void fail(err);
-        },
-      });
-      activeTransport = transport;
-      setUpstream?.(routeMatch.upstreamSlot);
-
-      const { response, protocol: actualProtocol, built: activeBuilt } = await new Promise((resolve, reject) => {
-        rejectPending = reject;
-        transport.send({ stream: clientStream, initialBuilt, buildBody }, result => {
-          result.response.once('error', () => {
-            if (!stopped) void fail(new ResponsesError('Upstream response was interrupted.', null, 'upstream_stream_error', 502));
-          });
-          resolve(result);
-        });
-      });
-      rejectPending = undefined;
-      if (stopped) { response.destroy(); return; }
-
-      const connectionNames = checkUpstreamHeaders(response);
-      if (diagnosticLog) {
-        diagnosticLog('upstream_headers', {
-          status: response.statusCode,
-          elapsed_ms: mark('upstream_headers'),
-          response_kind: response.headers['content-type']?.includes('text/event-stream') ? 'sse' : 'json',
-        });
-      }
-
+      logReasoning(diagnosticLog, initialBuilt.request);
+      const { response, protocol: actualProtocol, built: activeBuilt } =
+        await sendGemini(context, routeMatch, clientStream, initialBuilt, buildBody);
+      if (signal.aborted) return;
+      const connectionNames = inspectResponse(response, context);
       if (response.statusCode >= 400) {
-        const errBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
-        let parsed;
-        try {
-          parsed = JSON.parse(redact(errBytes.toString('utf8'), ...(config.bridgeApiKeys ?? [])));
-          setUsage(geminiUsage(parsed?.usageMetadata) ?? parsed?.usage);
-        } catch { /* Do not forward HTML or arbitrary upstream bodies. */ }
-        const error = normalizeUpstreamError(parsed, response.statusCode);
-        if (stopped) return;
-        if (response.headers['retry-after'] && !connectionNames.includes('retry-after')) {
-          res.setHeader('retry-after', response.headers['retry-after']);
-        }
-        stopped = true;
-        json(res, response.statusCode, { error });
-        return;
+        return await sendUpstreamError(response, res, connectionNames, keys, context, geminiUsage);
       }
 
       const adapterOptions = {
@@ -222,139 +149,26 @@ export async function relayResponses(req, res, config, {
         includeSources: activeBuilt.includeSources,
       };
 
-      if (clientStream) {
-        if (!response.headers['content-type']?.toLowerCase().includes('text/event-stream')) {
-          throw new ResponsesError('Expected an upstream SSE response.', null, 'upstream_protocol_error', 502);
-        }
-        stream = new GeminiResponsesStream(effective, adapterOptions);
-        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-        res.flushHeaders();
-        await writeEvents(res, stream, transformEvents);
-        let textSeen = false;
-        for await (const data of chatEvents(response, () => mark('upstream_first_chunk'))) {
-          if (stopped) return;
-          if (data === '[DONE]') break;
-          if (!data) continue;
-          const parsed = parseJSON(data, true);
-          if (parsed?.usageMetadata) setUsage(geminiUsage(parsed.usageMetadata));
-          stream.push(parsed);
-          if (stream.hasText && !textSeen) { textSeen = true; mark('first_text'); }
-          await writeEvents(res, stream, transformEvents);
-        }
-        if (stopped) return;
-        stream.finish();
-        setUsage(stream.response.usage);
-        await writeEvents(res, stream, transformEvents);
-        res.end();
-      } else {
-        const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
-        const result = fromGeminiResponse(payload, effective, adapterOptions);
-        setUsage(result.usage);
-        if (stopped) return;
-        if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
-        json(res, 200, finalize(result));
-      }
-
-      stopped = true;
-      stop();
-      return;
+      return await sendTranslated(response,
+        clientStream ? new GeminiResponsesStream(effective, adapterOptions) : null,
+        payload => fromGeminiResponse(payload, effective, adapterOptions),
+        payload => geminiUsage(payload?.usageMetadata));
     }
 
     // Branch C: OpenAI-compatible MaaS Responses translation, after the same strict validation (§11).
     const { chat, toolNames } = toChatRequest(validateResponses(body));
-    if (diagnosticLog) {
-      const fields = reasoningFields(chat);
-      diagnosticLog('reasoning_diagnostic', { inspection: 'ok', fields, request_shape: requestShape(chat), present: Object.keys(fields).length > 0 });
-    }
-
-    const transport = createMaasChatTransport(authTransport, {
-      routeMatch,
-      requestId,
-      mark,
-      onError: err => {
-        if (rejectPending) rejectPending(err);
-        else void fail(err);
-      },
-    });
-    activeTransport = transport;
-    setUpstream?.(routeMatch.upstreamSlot);
-
-    const bytes = Buffer.from(JSON.stringify(chat));
-    const headers = jsonEgressHeaders(bytes, { stream: chat.stream, requestId });
-
-    const response = await new Promise((resolve, reject) => {
-      rejectPending = reject;
-      transport.send({ headers, rawBytes: bytes, write: target => target.end(bytes) }, value => {
-        value.once('error', () => {
-          if (!stopped) void fail(new ResponsesError('Upstream response was interrupted.', null, 'upstream_stream_error', 502));
-        });
-        resolve(value);
-      });
-    });
-    rejectPending = undefined;
-    if (stopped) { response.destroy(); return; }
-
-    const connectionNames = checkUpstreamHeaders(response);
-    if (diagnosticLog) {
-      diagnosticLog('upstream_headers', {
-        status: response.statusCode,
-        elapsed_ms: mark('upstream_headers'),
-        response_kind: response.headers['content-type']?.includes('text/event-stream') ? 'sse' : 'json',
-      });
-    }
-
+    logReasoning(diagnosticLog, chat);
+    const response = await postJSON(routeMatch.upstreamSlot, '/chat/completions', chat, chat.stream);
+    if (signal.aborted) return;
+    const connectionNames = inspectResponse(response, context);
     if (response.statusCode >= 400) {
-      const errBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
-      let parsed;
-      try {
-        parsed = JSON.parse(redact(errBytes.toString('utf8'), ...(config.bridgeApiKeys ?? [])));
-        setUsage(parsed?.usage);
-      } catch { /* Do not forward HTML or arbitrary upstream bodies. */ }
-      // Return only standard error fields, as on the Gemini path.
-      const error = normalizeUpstreamError(parsed, response.statusCode);
-      if (stopped) return;
-      if (response.headers['retry-after'] && !connectionNames.includes('retry-after')) {
-        res.setHeader('retry-after', response.headers['retry-after']);
-      }
-      stopped = true;
-      json(res, response.statusCode, { error });
-      return;
+      return await sendUpstreamError(response, res, connectionNames, keys, context);
     }
 
-    if (chat.stream) {
-      if (!response.headers['content-type']?.toLowerCase().includes('text/event-stream')) {
-        throw new ResponsesError('Expected an upstream SSE response.', null, 'upstream_protocol_error', 502);
-      }
-      stream = new ResponsesStream(body, toolNames);
-      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-      res.flushHeaders();
-      await writeEvents(res, stream, transformEvents);
-      let textSeen = false;
-      for await (const data of chatEvents(response, () => mark('upstream_first_chunk'))) {
-        if (stopped) return;
-        if (data === '[DONE]') break;
-        if (!data) continue;
-        const parsed = parseJSON(data, true);
-        setUsage(parsed?.usage);
-        stream.push(parsed);
-        if (stream.message && !textSeen) { textSeen = true; mark('first_text'); }
-        await writeEvents(res, stream, transformEvents);
-      }
-      if (stopped) return;
-      stream.finish();
-      await writeEvents(res, stream, transformEvents);
-      res.end();
-    } else {
-      const payload = parseJSON(await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') }), true);
-      setUsage(payload?.usage);
-      const result = fromChatResponse(payload, body, toolNames);
-      if (stopped) return;
-      if (result.output.some(item => item.content?.some(part => part.type === 'output_text' && part.text))) mark('first_text');
-      json(res, 200, finalize(result));
-    }
-
-    stopped = true;
-    stop();
+    await sendTranslated(response,
+      chat.stream ? new ResponsesStream(body, toolNames) : null,
+      payload => fromChatResponse(payload, body, toolNames),
+      payload => payload?.usage);
   } catch (err) {
     await fail(err);
   }

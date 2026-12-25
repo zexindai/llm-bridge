@@ -107,3 +107,15 @@ export async function writeEvents(res, stream, transform) {
     await writeChunk(res, `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
   }
 }
+
+export function startSSE(response, res) {
+  if (!response.headers['content-type']?.toLowerCase().includes('text/event-stream')) {
+    throw new ResponsesError('Expected an upstream SSE response.', null, 'upstream_protocol_error', 502);
+  }
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
+  });
+  res.flushHeaders();
+}

@@ -1,6 +1,7 @@
 import { ResponsesError } from '../standard/errors.mjs';
 import { readBody, parseJSON } from '../shared/body.mjs';
-import { sseRawFrames, writeChunk } from '../shared/sse.mjs';
+import { retryAfter } from '../shared/upstream-error.mjs';
+import { startSSE, sseRawFrames, writeChunk } from '../shared/sse.mjs';
 import { json, object, redact } from '../utils.mjs';
 
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -77,54 +78,35 @@ export function buildSanitizedSIWCError(bytes, status, bridgeApiKeys) {
   };
 }
 
-export async function forwardResponses(response, res, {
-  connectionNames, clientStream, bridgeApiKeys, setUpstreamRequestId, diagnosticLog,
-  mark, setFault, setUsage, stop, isStopped,
-}) {
+export async function sendSIWCError(response, res, connectionNames, keys, { mark, signal, setFault }) {
+  const bytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
+  if (signal.aborted) return;
+  const error = buildSanitizedSIWCError(bytes, response.statusCode, keys);
+  setFault(error.code);
+  const retry = retryAfter(response, connectionNames);
+  if (retry) res.setHeader('retry-after', retry);
+  json(res, response.statusCode, { error });
+}
+
+export async function forwardResponses(response, res, context) {
+  const { connectionNames, clientStream, bridgeApiKeys, setUpstreamRequestId, mark, setFault, setUsage, signal } = context;
   const upstreamReqId = headerUpstreamRequestId(response.headers);
   if (upstreamReqId) {
     setUpstreamRequestId?.(upstreamReqId);
     res.setHeader('x-upstream-request-id', upstreamReqId);
   }
 
-  if (diagnosticLog) {
-    diagnosticLog('upstream_headers', {
-      status: response.statusCode,
-      elapsed_ms: mark('upstream_headers'),
-      response_kind: response.headers['content-type']?.includes('text/event-stream') ? 'sse' : 'json',
-    });
-  }
-
   if (response.statusCode >= 400) {
-    const errBytes = await readBody(response, { upstream: true, onFirstChunk: () => mark('upstream_first_chunk') });
-    if (isStopped()) return;
-    const sanitizedError = buildSanitizedSIWCError(errBytes, response.statusCode, bridgeApiKeys);
-    setFault(sanitizedError.code);
-    if (response.headers['retry-after'] && !connectionNames.includes('retry-after')) {
-      res.setHeader('retry-after', response.headers['retry-after']);
-    }
-    stop();
-    json(res, response.statusCode, { error: sanitizedError });
-    return;
+    return sendSIWCError(response, res, connectionNames, bridgeApiKeys, context);
   }
 
   if (clientStream) {
-    if (!response.headers['content-type']?.toLowerCase().includes('text/event-stream')) {
-      throw new ResponsesError('Expected an upstream SSE response.', null, 'upstream_protocol_error', 502);
-    }
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-accel-buffering': 'no',
-      ...(upstreamReqId ? { 'x-upstream-request-id': upstreamReqId } : {}),
-    });
-    res.flushHeaders();
-
+    startSSE(response, res);
     let textSeen = false;
     let completed = false;
     let terminalErrorSeen = false;
     for await (const frame of sseRawFrames(response, () => mark('upstream_first_chunk'))) {
-      if (isStopped()) return;
+      if (signal.aborted) return;
       if (frame.data && frame.data !== '[DONE]') {
         try {
           const parsed = JSON.parse(frame.data);
@@ -146,7 +128,7 @@ export async function forwardResponses(response, res, {
       }
       await writeChunk(res, frame.rawText);
     }
-    if (isStopped()) return;
+    if (signal.aborted) return;
     if (!completed && !terminalErrorSeen) {
       setFault('upstream_stream_error');
       await writeChunk(res, `event: error\ndata: ${JSON.stringify({ type: 'error', error: { code: 'upstream_stream_error', message: 'Upstream SSE stream ended before completion.' } })}\n\n`);
@@ -163,7 +145,7 @@ export async function forwardResponses(response, res, {
     if (Array.isArray(parsed.output) && parsed.output.some(item => item?.content?.some?.(p => p?.type === 'output_text' && p.text))) {
       mark('first_text');
     }
-    if (isStopped()) return;
+    if (signal.aborted) return;
     json(res, 200, rawOut);
   }
 }
