@@ -364,3 +364,52 @@ test('mixed-slot batches price only paid tokens and roll back all buckets on a w
   assert.throws(() => store.record(batch), /write failed/);
   assert.deepEqual(store.queryDetailed().rows, snapshot.rows);
 });
+
+test('date ranges filter inclusively and day grouping splits rows without changing totals', t => {
+  const store = new UsageStore(':memory:');
+  t.after(() => store.close());
+  const cfg = loadConfig({}, { upstreams: UPSTREAMS, routes: ROUTES, codexModels: { models: [] }, requireClientKeys: false });
+  const model = 'google/gemini-4-neon';
+  for (const [day, input] of [['2026-12-01', 1000], ['2026-12-02', 2000], ['2026-12-02', 3000], ['2026-12-03', 4000]]) {
+    store.record({
+      clientId: 'selfuse', upstream: 'google-ai-platform', route: '/v1/responses', model,
+      success: true, upstreamCalled: true, at: new Date(`${day}T10:00:00Z`),
+      usage: normalizeUsage({ input_tokens: input, output_tokens: 10 }),
+    });
+  }
+  const report = (period, groupBy = null) => stripInternalBigInts(buildCostReport({
+    snapshot: store.queryDetailed({ period }), clients: cfg.clients, upstreams: cfg.upstreams,
+    pricingDir, period, groupBy,
+  }));
+
+  const daily = report({ from: '2026-12-02', to: '2026-12-03' }, 'day');
+  assert.equal(daily.group_by, 'day');
+  assert.deepEqual(daily.rows.map(r => [r.day, r.model, r.requests, r.tokens.input]),
+    [['2026-12-02', model, 2, 5000], ['2026-12-03', model, 1, 4000]],
+    'only days with usage appear; configured but unused models are not padded per day');
+
+  const flat = report({ from: '2026-12-02', to: '2026-12-03' });
+  assert.equal(flat.group_by, null);
+  assert.equal('day' in flat.rows[0], false);
+  assert.deepEqual(daily.totals, flat.totals);
+  assert.equal(flat.rows.find(r => r.model === model).tokens.input, 9000);
+
+  assert.equal(report({ from: '2026-12-03' }).totals.tokens.input, 4000);
+  assert.equal(report({ to: '2026-12-01' }).totals.tokens.input, 1000);
+  assert.throws(() => report({}, 'week'), /Unsupported grouping/);
+});
+
+test('usage CLI rejects conflicting periods, invalid dates and unknown groupings', async () => {
+  const { runUsageCLI } = await import('../src/usage-cli.mjs');
+  for (const argv of [
+    ['--from', '2026-12-24', '--to', '2026-12-23'],
+    ['--from', '2026-02-30'],
+    ['--date', '2026-12-01', '--from', '2026-12-01'],
+    ['--month', '2026-12', '--to', '2026-12-03'],
+    ['--by', 'week'],
+  ]) {
+    const errors = [];
+    assert.equal(runUsageCLI(argv, { env: {}, stdout: () => {}, stderr: s => errors.push(s) }), 1, argv.join(' '));
+    assert.match(errors[0], /^Usage: .*--by day/);
+  }
+});

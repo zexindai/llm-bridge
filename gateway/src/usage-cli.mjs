@@ -3,7 +3,14 @@ import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.mjs';
 import { formatTable } from './policy-cli.mjs';
 import { buildCostReport, formatMoney, stripInternalBigInts } from './pricing.mjs';
-import { UsageStore, usagePeriod } from './usage.mjs';
+import { isCalendarDate, UsageStore, usagePeriod } from './usage.mjs';
+
+const USAGE = 'Usage: node src/usage-cli.mjs [--date YYYY-MM-DD | --month YYYY-MM | --hour YYYY-MM-DDTHH | [--from YYYY-MM-DD] [--to YYYY-MM-DD]] [--by day] [--client ID] [--model MODEL] [--upstream SLOT] [--nonzero] [--cost] [--prices PATH] [--json]';
+
+// The day column leads detail rows only when the report is grouped by day.
+const withDay = (report, headers, rows, source) => report.group_by === 'day'
+  ? [['日期', ...headers], rows.map((row, i) => [source[i].day, ...row])]
+  : [headers, rows];
 
 const STATUS_LABELS = {
   estimated: '已估算',
@@ -65,7 +72,7 @@ function printTokenReport(report, stdout) {
       r.tokens.cache_hit.toLocaleString('en-US'),
       r.tokens.output.toLocaleString('en-US'),
     ]);
-    stdout(formatTable(detailHeaders, detailRows));
+    stdout(formatTable(...withDay(report, detailHeaders, detailRows, report.rows)));
   }
 
   stdout('单位：tokens。输入不含缓存命中；输出包含思考，避免重复计算。');
@@ -107,7 +114,7 @@ function printCostReport(report, stdout) {
       statusText,
     ];
   });
-  stdout(formatTable(rowHeaders, tableRows));
+  stdout(formatTable(...withDay(report, rowHeaders, tableRows, report.rows)));
   stdout('');
 
   const summaryHeaders = ['Client', 'PAYG 已知费用', 'PAYG 估算合计', '订阅消耗 Token', '免费层 Token'];
@@ -144,6 +151,9 @@ export function runUsageCLI(argv = process.argv.slice(2), {
         date: { type: 'string' },
         month: { type: 'string' },
         hour: { type: 'string' },
+        from: { type: 'string' },
+        to: { type: 'string' },
+        by: { type: 'string' },
         client: { type: 'string' },
         key: { type: 'string' },
         model: { type: 'string' },
@@ -155,16 +165,25 @@ export function runUsageCLI(argv = process.argv.slice(2), {
       },
       strict: true,
     }).values;
-    if (['date', 'month', 'hour'].filter(name => options[name] !== undefined).length > 1) {
-      throw new Error('Specify at most one of --date, --month, or --hour');
+    const ranged = options.from !== undefined || options.to !== undefined;
+    if (['date', 'month', 'hour'].filter(name => options[name] !== undefined).length + Number(ranged) > 1) {
+      throw new Error('Specify at most one period');
     }
-    period = options.date !== undefined ? usagePeriod(`/v1/usage?date=${encodeURIComponent(options.date)}`)
+    if (options.by !== undefined && options.by !== 'day') throw new Error('Invalid grouping');
+    if (ranged) {
+      for (const name of ['from', 'to']) {
+        if (options[name] !== undefined && !isCalendarDate(options[name])) throw new Error('Invalid date');
+      }
+      if (options.from && options.to && options.from > options.to) throw new Error('Empty range');
+    }
+    period = ranged ? Object.fromEntries(['from', 'to'].filter(name => options[name] !== undefined).map(name => [name, options[name]]))
+      : options.date !== undefined ? usagePeriod(`/v1/usage?date=${encodeURIComponent(options.date)}`)
       : options.month !== undefined ? usagePeriod(`/v1/usage?month=${encodeURIComponent(options.month)}`)
       : options.hour !== undefined ? usagePeriod(`/v1/usage?hour=${encodeURIComponent(options.hour)}`)
       : {};
     if (!period) throw new Error('Invalid period format');
   } catch {
-    stderr('Usage: node src/usage-cli.mjs [--date YYYY-MM-DD | --month YYYY-MM | --hour YYYY-MM-DDTHH] [--client ID] [--model MODEL] [--upstream SLOT] [--nonzero] [--cost] [--prices PATH] [--json]');
+    stderr(USAGE);
     return 1;
   }
 
@@ -198,6 +217,7 @@ export function runUsageCLI(argv = process.argv.slice(2), {
       modelFilter: options.model ?? null,
       upstreamFilter: options.upstream ?? null,
       nonzero: options.nonzero,
+      groupBy: options.by ?? null,
     });
 
     if (options.json) {

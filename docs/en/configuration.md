@@ -124,10 +124,11 @@ Send one nonempty string or an array of 1–32 nonempty strings in `input`. Opti
 
 The examples use `gcp-global-standard.json` for AI Platform and `google-ai-studio-paid.json` for paid AI Studio keys. Price changes apply to the next report without restarting. For a free AI Studio key, set `"billing": {"mode":"free"}` on its upstream.
 
-Run these commands on the host for cost estimates. The report separates `payg`, `subscription` and `free` usage. Only `payg` counts toward the USD total.
+Run these commands on the host for cost estimates. The report separates `payg`, `subscription` and `free` usage. Only `payg` counts toward the USD total. Pick one period with `--date`, `--month` or `--hour`, or a date range with `--from` and `--to`. Both ends are inclusive and either may be omitted. Add `--by day` to split detail rows by day. Summaries still cover the whole period.
 
 ```bash
 docker compose exec -T gateway node src/usage-cli.mjs --cost
 docker compose exec -T gateway node src/usage-cli.mjs --cost --month 2026-12 --client default --nonzero
 docker compose exec -T gateway node src/usage-cli.mjs --cost --upstream google-ai-studio-1 --json
+docker compose exec -T gateway node src/usage-cli.mjs --cost --from 2026-12-01 --to 2026-12-15 --by day --nonzero
 ```

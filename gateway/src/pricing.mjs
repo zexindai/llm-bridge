@@ -173,7 +173,12 @@ export function buildCostReport({
   modelFilter = null,
   upstreamFilter = null,
   nonzero = false,
+  groupBy = null,
 }) {
+  if (groupBy !== null && groupBy !== 'day') {
+    throw new Error(`Unsupported grouping "${groupBy}"`);
+  }
+  const byDay = groupBy === 'day';
   const loadedProfiles = new Map();
   let overridePricing = null;
   if (overridePricesPath) {
@@ -202,13 +207,14 @@ export function buildCostReport({
   const selectedClientIds = new Set(selectedClients.map(c => c.clientId));
   const grouped = new Map();
 
-  const ensureGroup = (clientId, model, upstreamSlot) => {
-    const k = `${clientId}\0${model}\0${upstreamSlot}`;
+  const ensureGroup = (clientId, model, upstreamSlot, day = null) => {
+    const k = `${day ?? ''}\0${clientId}\0${model}\0${upstreamSlot}`;
     let g = grouped.get(k);
     if (g) return g;
     const clientCfg = clientById.get(clientId);
     const billing = billingInfoForUpstream(upstreamSlot, upstreams);
     g = {
+      day,
       client_id: clientId,
       label: clientCfg?.label ?? clientId,
       model,
@@ -230,7 +236,8 @@ export function buildCostReport({
     return g;
   };
 
-  if (!nonzero) {
+  // Zero rows for configured models only make sense for a single period.
+  if (!nonzero && !byDay) {
     for (const c of selectedClients) {
       for (const rule of c.routes) {
         if (rule.kind !== 'models') continue;
@@ -249,7 +256,7 @@ export function buildCostReport({
     if (modelFilter && row.model !== modelFilter) continue;
     if (upstreamFilter && row.upstream !== upstreamFilter) continue;
 
-    const g = ensureGroup(row.client_id, row.model, row.upstream);
+    const g = ensureGroup(row.client_id, row.model, row.upstream, byDay ? row.day : null);
     g.requests += row.requests;
     g.successes += row.successes;
     g.failures += row.failures;
@@ -314,6 +321,7 @@ export function buildCostReport({
       : null;
 
     finalizedRows.push({
+      ...(byDay ? { day: g.day } : {}),
       client_id: g.client_id,
       label: g.label,
       model: g.model,
@@ -337,7 +345,8 @@ export function buildCostReport({
   }
 
   finalizedRows.sort((a, b) =>
-    a.client_id.localeCompare(b.client_id)
+    (byDay ? a.day.localeCompare(b.day) : 0)
+    || a.client_id.localeCompare(b.client_id)
     || a.upstream.localeCompare(b.upstream)
     || a.model.localeCompare(b.model)
   );
@@ -416,6 +425,7 @@ export function buildCostReport({
     hourly_started_at: snapshot.hourly_started_at,
     timezone: snapshot.timezone,
     period,
+    group_by: groupBy,
     currency: 'USD',
     hourly_coverage: snapshot.hourly_coverage,
     pricing: pricingMetadata,

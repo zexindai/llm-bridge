@@ -124,10 +124,11 @@ Gemini 和向量模型可用 `fallback` 指定另一个支持该模型的 Google
 
 示例中，AI Platform 使用 `gcp-global-standard.json`，AI Studio 付费密钥使用 `google-ai-studio-paid.json`。修改价格表后，下次查询即生效，无需重启。AI Studio 免费密钥对应的上游应设置 `"billing": {"mode":"free"}`。
 
-在宿主机运行以下命令估算费用。报表分别列出 `payg`、`subscription` 和 `free` 用量，仅将 `payg` 计入美元总额。
+在宿主机运行以下命令估算费用。报表分别列出 `payg`、`subscription` 和 `free` 用量，仅将 `payg` 计入美元总额。时段可用 `--date`、`--month`、`--hour` 任选一个，也可用 `--from`、`--to` 指定日期范围（含首尾两天，可只填一端）。加 `--by day` 按日分组明细，汇总仍为整个时段。
 
 ```bash
 docker compose exec -T gateway node src/usage-cli.mjs --cost
 docker compose exec -T gateway node src/usage-cli.mjs --cost --month 2026-12 --client default --nonzero
 docker compose exec -T gateway node src/usage-cli.mjs --cost --upstream google-ai-studio-1 --json
+docker compose exec -T gateway node src/usage-cli.mjs --cost --from 2026-12-01 --to 2026-12-15 --by day --nonzero
 ```

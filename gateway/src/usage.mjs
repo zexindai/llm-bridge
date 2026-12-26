@@ -63,21 +63,24 @@ export function normalizeUsage(value) {
 /**
  * Parse and validate /v1/usage query period parameters.
  */
+export function isCalendarDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
+
 export function usagePeriod(url) {
   const params = new URL(url, 'http://bridge.invalid').searchParams;
   if (!params.size) return {};
   if (params.size !== 1) return null;
   const [[name, value]] = params;
-  if (name === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(value)
-      && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value) {
+  if (name === 'date' && isCalendarDate(value)) {
     return { date: value };
   }
   if (name === 'month' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) {
     return { month: value };
   }
   if (name === 'hour' && /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3])(?:[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)?$/.test(value)) {
-    const day = value.slice(0, 10);
-    if (!Number.isNaN(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day) {
+    if (isCalendarDate(value.slice(0, 10))) {
       return { hour: value };
     }
   }
@@ -307,6 +310,8 @@ export class UsageStore {
       }
       if (period.date) { clauses.push('day = ?'); args.push(period.date); }
       if (period.month) { clauses.push('day LIKE ?'); args.push(`${period.month}-%`); }
+      if (period.from) { clauses.push('day >= ?'); args.push(period.from); }
+      if (period.to) { clauses.push('day <= ?'); args.push(period.to); }
       if (period.hour) {
         clauses.push(period.hour.length > 13 ? 'local_hour = ?' : 'substr(local_hour, 1, 13) = ?');
         args.push(period.hour);
